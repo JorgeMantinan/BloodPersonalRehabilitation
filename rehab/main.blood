@@ -18,10 +18,14 @@ priv struct Options {
     seed: str
     do_seed: bool
     vapid_subject: str
+    rag_kb: str
+    rag_region: str
+    rag_model: str
+    aws_profile: str
 }
 
 priv fn usage() -> str {
-    "rehab — servidor local de rehabilitación\n\nuso: rehab [opciones]\n  --port N     puerto TCP (por defecto 8090)\n  --host IP    dirección de escucha (por defecto 0.0.0.0, toda la LAN)\n  --dist DIR   sitio estático construido (por defecto site/dist)\n  --db RUTA    base SQLite (por defecto data/rehab.db)\n  --seed RUTA  catálogo JSON personal (por defecto data/catalogo_inicial.json)\n  --no-seed    no importar la semilla\n  --vapid-subject VALOR  contacto VAPID (mailto:... o https://...)\n  --help       esta ayuda\n"
+    "rehab — servidor local de rehabilitación\n\nuso: rehab [opciones]\n  --port N     puerto TCP (por defecto 8090)\n  --host IP    dirección de escucha (por defecto 0.0.0.0, toda la LAN)\n  --dist DIR   sitio estático construido (por defecto site/dist)\n  --db RUTA    base SQLite (por defecto data/rehab.db)\n  --seed RUTA  catálogo JSON personal (por defecto data/catalogo_inicial.json)\n  --no-seed    no importar la semilla\n  --vapid-subject VALOR  contacto VAPID (mailto:... o https://...)\n  --rag-kb ID            Knowledge Base de Bedrock (activa RAG y lo guarda en la BD)\n  --rag-region REGION    región AWS (eu-north-1)\n  --rag-model ARN        modelo Nova (inference profile ARN)\n  --aws-profile PERFIL   perfil de AWS CLI (manti)\n  --help       esta ayuda\n"
 }
 
 priv fn parse_options(args: Vec<str>) -> Options {
@@ -33,6 +37,10 @@ priv fn parse_options(args: Vec<str>) -> Options {
         seed: DEFAULT_SEED.clone(),
         do_seed: true,
         vapid_subject: default_vapid_subject(),
+        rag_kb: "",
+        rag_region: default_aws_region(),
+        rag_model: default_rag_model_arn(),
+        aws_profile: default_aws_profile(),
     }
     let i = 0
     while i < args.len() {
@@ -58,6 +66,18 @@ priv fn parse_options(args: Vec<str>) -> Options {
             i += 1u64
         } else if a == "--vapid-subject" && i + 1u64 < args.len() {
             opts.vapid_subject = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--rag-kb" && i + 1u64 < args.len() {
+            opts.rag_kb = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--rag-region" && i + 1u64 < args.len() {
+            opts.rag_region = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--rag-model" && i + 1u64 < args.len() {
+            opts.rag_model = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--aws-profile" && i + 1u64 < args.len() {
+            opts.aws_profile = args[i + 1u64].clone()
             i += 2u64
         } else {
             i += 1u64
@@ -145,6 +165,20 @@ pub fn main() fails { std.sys.IoError, sql.Error, PushError } {
             std.sys.Stdio.write_out("  push:  VAPID ${vapid_public} · suscripciones: ${subs}\n")?
             if subs == 0u64 {
                 std.sys.Stdio.write_out("         (Web Push en el móvil necesita HTTPS + activar notificaciones en Avisos)\n")?
+            }
+            if !opts.rag_kb.is_empty() {
+                set_setting("rag_kb_id", opts.rag_kb)?
+                set_setting("rag_aws_region", opts.rag_region)?
+                set_setting("rag_model_arn", opts.rag_model)?
+                set_setting("rag_aws_profile", opts.aws_profile)?
+                std.sys.Stdio.write_out("  rag:   KB ${opts.rag_kb} · ${opts.rag_region} · perfil AWS ${opts.aws_profile}\n")?
+            } else {
+                let kb_now = get_setting("rag_kb_id")? ?? ""
+                if kb_now.is_empty() {
+                    std.sys.Stdio.write_out("  rag:   desactivado (arranca con --rag-kb <id> para activar /api/ask)\n")?
+                } else {
+                    std.sys.Stdio.write_out("  rag:   KB ${kb_now} (configurado en la BD)\n")?
+                }
             }
             serve(opts.dist, opts.host, opts.port, opts.vapid_subject)?
         }

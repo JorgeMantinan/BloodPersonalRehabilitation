@@ -1,0 +1,81 @@
+namespace rehab
+
+// Tests de RAG (Fase 4): construcción de la petición, parseo de la respuesta
+// de Bedrock con citas, helpers y rutas /api/rag/status y /api/ask sin configurar.
+
+pub const SAMPLE_RAG_RESPONSE: str = """
+{"output": {"text": "  Puedes caminar y hacer respiración tranquila.  "},
+ "citations": [
+   {"generatedResponsePart": {"textResponsePart": {"text": "Puedes caminar"}},
+    "retrievedReferences": [
+      {"content": {"text": "Actividad provisional: caminar y respiración   tranquila."}, "location": {"type": "S3", "s3Location": {"uri": "s3://bucket/guias/guia.pdf"}}, "metadata": {"x": 1.0}},
+      {"content": {"text": "Mismo texto."}, "location": {"s3Location": {"uri": "s3://bucket/notas/propuestas.txt"}}}
+    ]},
+   {"retrievedReferences": [
+      {"content": {"text": "Actividad provisional: caminar y respiración   tranquila."}, "location": {"s3Location": {"uri": "s3://bucket/guias/guia.pdf"}}},
+      {"content": {"text": "Sin location."}}
+   ]}
+ ]}
+"""
+
+test "rag: parsea respuesta de Bedrock con citas únicas y ordenadas" {
+    let res = parse_rag_response(SAMPLE_RAG_RESPONSE) catch { _ => { assert false; return } }
+    assert res.answer == "Puedes caminar y hacer respiración tranquila."
+    assert res.citations.len() == 3u64
+    assert res.citations[0].source == "guia.pdf"
+    assert res.citations[0].excerpt == "Actividad provisional: caminar y respiración tranquila."
+    assert res.citations[1].source == "propuestas.txt" && res.citations[1].excerpt == "Mismo texto."
+    assert res.citations[2].source == "documento" && res.citations[2].excerpt == "Sin location."
+    // Sin citas también es válido.
+    let empty = parse_rag_response("{\"output\":{\"text\":\"No lo sé.\"},\"citations\":[]}") catch { _ => { assert false; return } }
+    assert empty.answer == "No lo sé." && empty.citations.is_empty()
+    // JSON roto o sin output -> error de parseo.
+    assert parse_rag_response("{roto").is_err()
+    assert parse_rag_response("{\"citations\":[]}").is_err()
+}
+
+test "rag: cuerpo de la petición, nombres de fichero y extractos" {
+    let body = build_rag_body("¿Qué \"ejercicios\" hago?", "KB123", "arn:modelo")
+    assert body.contains("\"text\":\"¿Qué \\\"ejercicios\\\" hago?\"")
+    assert body.contains("\"knowledgeBaseId\":\"KB123\"")
+    assert body.contains("\"modelArn\":\"arn:modelo\"")
+    assert body.contains("\"type\":\"KNOWLEDGE_BASE\"")
+    assert body.contains("\"numberOfResults\":4")
+    assert body.ends_with("}}}}")
+
+    assert file_name_of("s3://bucket/guias/guia.pdf") == "guia.pdf"
+    assert file_name_of("s3://bucket/notas/propuestas.txt") == "propuestas.txt"
+    assert file_name_of("sin-barras") == "sin-barras"
+
+    assert clean_excerpt("hola\n\n  mundo\tcruel ", 100u64) == "hola mundo cruel"
+    assert clean_excerpt("  delante y detrás  ", 100u64) == "delante y detrás"
+    let long = clean_excerpt("abcdefghij klmnopqrst uvwxyz", 10u64)
+    assert long.len() <= 13u64 && long.ends_with("…")
+    assert truncate_text("corto", 10u64) == "corto"
+    assert truncate_text("una frase larga", 4u64) == "una …"
+}
+
+test "rag: endpoints /api/rag/status y /api/ask sin configurar" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let st = rag_api_route("GET", "/api/rag/status", "")
+        assert st.status == 200u16
+        let dto = std.json.decode<RagStatusDto>(st.json)?
+        assert !dto.configured && dto.knowledge_base_id.is_empty() && dto.aws_region == "eu-north-1"
+        assert dto.model_arn == default_rag_model_arn()
+
+        // JSON roto.
+        let bad = rag_api_route("POST", "/api/ask", "{roto")
+        assert bad.status == 400u16 && bad.json.contains("JSON inválido")
+        // Sin KB configurada: error de configuración (400).
+        let nokb = rag_api_route("POST", "/api/ask", "{\"question\":\"hola\"}")
+        assert nokb.status == 400u16 && nokb.json.contains("RAG no configurado")
+        // Pregunta vacía.
+        set_setting("rag_kb_id", "63FNBAFUPI")?
+        let empty = rag_api_route("POST", "/api/ask", "{\"question\":\"   \"}")
+        assert empty.status == 400u16 && empty.json.contains("pregunta")
+        // Estado configurado y ruta desconocida.
+        let st2 = std.json.decode<RagStatusDto>(rag_api_route("GET", "/api/rag/status", "").json)?
+        assert st2.configured && st2.knowledge_base_id == "63FNBAFUPI"
+        assert rag_api_route("GET", "/api/otra", "").status == 404u16
+    }
+}

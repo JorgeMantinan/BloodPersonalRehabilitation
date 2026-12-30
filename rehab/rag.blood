@@ -1,0 +1,245 @@
+﻿namespace rehab
+
+// Fase 4: RAG con Amazon Bedrock Knowledge Base (vector store S3 Vectors) y
+// Amazon Nova Micro/Lite. La configuración (KB, región, modelo, perfil de
+// AWS CLI) vive en la tabla `settings`; cada pregunta llama a
+// bedrock-agent-runtime /retrieve-and-generate con firma SigV4 hecha en Blood
+// (sigv4.blood) y devuelve la respuesta con sus citas (documento + extracto).
+
+pub fn default_aws_region() -> str {
+    "eu-north-1"
+}
+
+pub fn default_aws_profile() -> str {
+    "manti"
+}
+
+pub fn default_rag_model_arn() -> str {
+    "arn:aws:bedrock:eu-north-1:499043705944:inference-profile/eu.amazon.nova-micro-v1:0"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AskCitation {
+    pub source: str
+    pub excerpt: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AskAnswer {
+    pub answer: str
+    pub citations: Vec<AskCitation>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AskRequest {
+    pub question: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RagStatusDto {
+    pub configured: bool
+    pub knowledge_base_id: str
+    pub aws_region: str
+    pub model_arn: str
+}
+
+// --- DTOs de la respuesta de Bedrock RetrieveAndGenerate ---
+
+@derive(std.Json)
+priv struct RagContent {
+    text: str
+}
+
+@derive(std.Json)
+priv struct RagS3Location {
+    uri: str
+}
+
+@derive(std.Json)
+priv struct RagLocation {
+    s3Location: Option<RagS3Location>
+}
+
+@derive(std.Json)
+priv struct RagReference {
+    content: RagContent
+    location: Option<RagLocation>
+}
+
+@derive(std.Json)
+priv struct RagCitation {
+    retrievedReferences: Vec<RagReference>
+}
+
+@derive(std.Json)
+priv struct RagOutput {
+    text: str
+}
+
+@derive(std.Json)
+priv struct RagResponse {
+    output: RagOutput
+    citations: Vec<RagCitation>
+}
+
+priv fn setting_or(key: str, fallback: str) -> str needs { sql.Db } {
+    let r = try { get_setting(key)? }
+    match r {
+        .Ok(v) => v ?? fallback,
+        .Err(_) => fallback.clone(),
+    }
+}
+
+/// Configuración efectiva de RAG (para /api/rag/status y diagnóstico).
+pub fn rag_status() -> RagStatusDto needs { sql.Db } {
+    let kb = setting_or("rag_kb_id", "")
+    RagStatusDto {
+        configured: !kb.is_empty(),
+        knowledge_base_id: kb,
+        aws_region: setting_or("rag_aws_region", default_aws_region()),
+        model_arn: setting_or("rag_model_arn", default_rag_model_arn()),
+    }
+}
+
+/// Cuerpo JSON de RetrieveAndGenerate para una pregunta.
+pub fn build_rag_body(question: str, kb_id: str, model_arn: str) -> str {
+    let out = ""
+    out.push("{\"input\":{\"text\":")
+    out.push(std.json.encode(question))
+    out.push("},\"retrieveAndGenerateConfiguration\":{\"type\":\"KNOWLEDGE_BASE\",\"knowledgeBaseConfiguration\":{\"knowledgeBaseId\":")
+    out.push(std.json.encode(kb_id))
+    out.push(",\"modelArn\":")
+    out.push(std.json.encode(model_arn))
+    out.push(",\"retrievalConfiguration\":{\"vectorSearchConfiguration\":{\"numberOfResults\":4}}}}}")
+    out
+}
+
+pub fn file_name_of(uri: str) -> str {
+    let last: i64 = -1i64
+    for i in 0..uri.len() {
+        if uri.byte(i) == '/' {
+            last = i.to_i64()
+        }
+    }
+    if last < 0i64 {
+        return uri.clone()
+    }
+    uri[last.to_u64() + 1u64..].clone()
+}
+
+/// Colapsa saltos de línea y espacios repetidos en un extracto corto.
+pub fn clean_excerpt(text: str, max_bytes: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 8u64)
+    let pending_space = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let is_space = b == ' ' || b == '\n' || b == '\r' || b == '\t'
+        if is_space {
+            pending_space = out.len() > 0u64
+        } else {
+            if pending_space {
+                out.push_byte(' ')
+                pending_space = false
+            }
+            out.push_byte(b)
+        }
+    }
+    let cleaned = std.text.from_utf8_lossy(out.view_of())
+    truncate_text(cleaned, max_bytes)
+}
+
+/// Interpreta la respuesta de Bedrock: texto + citas únicas (sin repetir extractos).
+pub fn parse_rag_response(json_text: str) -> Result<AskAnswer, RagError> {
+    let decoded = try { std.json.decode<RagResponse>(json_text)? }
+    let resp = match decoded {
+        .Ok(r) => r,
+        .Err(_) => return .Err(RagError.Parse { message: "respuesta de Bedrock ilegible" }),
+    }
+    let citations = Vec.new<AskCitation>()
+    let seen_keys = Vec.new<str>()
+    for c in resp.citations {
+        for r in c.retrievedReferences {
+            let source = match r.location {
+                .Some(loc) => match loc.s3Location {
+                    .Some(s3) => file_name_of(s3.uri),
+                    .None => "documento",
+                },
+                .None => "documento",
+            }
+            let excerpt = clean_excerpt(r.content.text, 280u64)
+            let key = "${source}|${truncate_text(excerpt, 60u64)}"
+            if !seen_keys.contains(key) {
+                seen_keys.push(key)
+                citations.push(AskCitation { source, excerpt })
+            }
+            if citations.len() >= 6u64 {
+                break
+            }
+        }
+        if citations.len() >= 6u64 {
+            break
+        }
+    }
+    .Ok(AskAnswer { answer: resp.output.text.trim().clone(), citations })
+}
+
+/// Pregunta a la Knowledge Base y devuelve la respuesta con citas.
+pub fn ask(question: str) -> Result<AskAnswer, RagError> needs { sql.Db, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    let q = question.trim()
+    if q.is_empty() {
+        return .Err(RagError.Config { message: "escribe una pregunta" })
+    }
+    let kb_id = setting_or("rag_kb_id", "")
+    if kb_id.is_empty() {
+        return .Err(RagError.Config { message: "RAG no configurado: arranca el servidor con --rag-kb <id>" })
+    }
+    let aws_region = setting_or("rag_aws_region", default_aws_region())
+    let model_arn = setting_or("rag_model_arn", default_rag_model_arn())
+    let profile = setting_or("rag_aws_profile", default_aws_profile())
+    let req_body = build_rag_body(q, kb_id, model_arn)
+    let url = "https://bedrock-agent-runtime.${aws_region}.amazonaws.com/retrieveAndGenerate"
+    let now = now_seconds()
+    let call = AwsCall {
+        method: "POST",
+        url,
+        body: req_body,
+        service: "bedrock",
+        aws_region,
+        profile,
+        now_secs: now,
+    }
+    let reply = aws_https_call(move call)?
+    if reply.status != 200u16 {
+        let detail = truncate_text(reply.body.trim(), 300u64)
+        return .Err(RagError.Api { status: reply.status, message: detail })
+    }
+    parse_rag_response(reply.body)
+}
+
+/// Rutas HTTP de RAG: `POST /api/ask` y `GET /api/rag/status`.
+pub fn rag_api_route(method: str, path: str, body: str) -> ApiReply needs { sql.Db, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    if method == "GET" && path == "/api/rag/status" {
+        return ApiReply { status: 200u16, json: std.json.encode(rag_status()) }
+    }
+    if method == "POST" && path == "/api/ask" {
+        let .Ok(req) = (try { std.json.decode<AskRequest>(body)? }) else {
+            return ApiReply { status: 400u16, json: error_json("JSON inválido") }
+        }
+        match ask(req.question) {
+            .Ok(ans) => ApiReply { status: 200u16, json: std.json.encode(ans) },
+            .Err(err) => {
+                let (status, message) = match err {
+                    .Config { message } => (400u16, message),
+                    .Credentials { message } => (503u16, message),
+                    .Signing { message } => (500u16, message),
+                    .Network { message } => (502u16, message),
+                    .Api { status, message } => (if status == 429u16 { 429u16 } else { 502u16 }, "Bedrock respondió ${status}: ${message}"),
+                    .Parse { message } => (502u16, message),
+                }
+                ApiReply { status, json: error_json(message) }
+            }
+        }
+    } else {
+        ApiReply { status: 404u16, json: error_json("ruta no encontrada") }
+    }
+}

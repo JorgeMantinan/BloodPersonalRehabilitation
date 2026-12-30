@@ -169,8 +169,15 @@ pub struct HttpReq {
 }
 
 /// Enruta una petición: `/api/*` va al backend JSON; el resto es estático.
-pub fn dispatch(dist_dir: str, req: HttpReq) -> HttpResponse needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+pub fn dispatch(dist_dir: str, req: HttpReq) -> HttpResponse needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let (path, _query) = split_target(req.target)
+    if path == "/api/ask" || path == "/api/rag/status" {
+        if req.method != "GET" && req.method != "POST" {
+            return json_response(405u16, error_json("método no permitido"))
+        }
+        let reply = rag_api_route(req.method, path, req.body)
+        return json_response(reply.status, reply.json)
+    }
     if path.starts_with("/api/") {
         if req.method != "GET" && req.method != "POST" {
             return json_response(405u16, error_json("método no permitido"))
