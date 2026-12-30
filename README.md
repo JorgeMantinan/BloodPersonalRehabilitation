@@ -111,11 +111,11 @@ Infraestructura creada en AWS (cuenta `499043705944`, región `eu-north-1`, perf
 
 ## Seguridad y privacidad
 
-- **GitHub:** el repositorio es **privado**. Aun así, `data/` (documentos personales, `data/rehab.db` con la clave privada VAPID y tus datos de salud) sigue ignorado por git y nunca debe committearse; no hay credenciales AWS, tokens ni claves privadas en los archivos versionados (las credenciales AWS se leen en tiempo de ejecución con `aws configure export-credentials --profile manti`).
+- **GitHub:** el repositorio es público; no contiene credenciales AWS, tokens ni claves privadas (las credenciales AWS se leen en tiempo de ejecución con `aws configure export-credentials --profile manti`). `data/` (documentos personales, `data/rehab.db` con la clave privada VAPID y los datos de salud) sigue ignorado por git y nunca debe committearse. Los IDs de cuenta/recurso y el hostname de Tailscale que aparecen en esta documentación no dan acceso por sí solos (S3 es privado y Tailscale exige tu cuenta), pero no añadas nunca secretos reales al repo.
 - **Servidor sin login de usuario:** está pensado para tu red personal. Con Tailscale Serve expone solo dentro de tu tailnet (`tailnet only`, no Funnel público); si no usas el acceso directo por LAN, arranca con `--host 127.0.0.1` para que solo escuche en loopback (Tailscale Serve ya proxya a `127.0.0.1:8090`). Cualquier dispositivo de tu LAN/tailnet que conozca la URL puede usar la API, así que no la publiques fuera de ahí.
 - **Endurecimiento HTTP (Fase 5):** se valida la cabecera `Host` (solo `localhost`, IPs literales LAN/Tailscale y dominios `*.ts.net`) para frenar *DNS rebinding*, y todo `POST` a `/api/*` exige `Content-Type: application/json` (si no, `415 Unsupported Media Type`) para bloquear CSRF desde webs maliciosas o formularios. La SPA envía ya ese `Content-Type`.
 - **XSS:** la SPA renderiza los textos del usuario (avisos, bugs, respuestas RAG) escapados con `v.text`; verificado en Chrome headless con títulos que contienen `<img onerror>`/`<script>`. El service worker no cachea `/api/*`.
-- **Recomendado:** no uses `tailscale funnel` ni publiques el puerto 8090 en el router; mantén el repo privado si incluyes notas de infraestructura (IDs de cuenta/recursos, hostname de Tailscale, nombre de perfil de AWS).
+- **Recomendado:** no uses `tailscale funnel` ni publiques el puerto 8090 en el router.
 
 ## API JSON (las mutaciones devuelven el resumen actualizado)
 
