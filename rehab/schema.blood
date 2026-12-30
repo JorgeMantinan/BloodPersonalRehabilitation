@@ -80,11 +80,50 @@ CREATE TABLE push_subscriptions (
 )
 """
 
+/// Fase 5: tracker de bugs candidatos de Blood / blood-web (con dos hallazgos
+/// reales de este proyecto que ya estaban reportados upstream: no duplicar).
+pub const SCHEMA_V3: str = """
+CREATE TABLE bugs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    area TEXT NOT NULL,
+    status TEXT NOT NULL,
+    version TEXT NOT NULL DEFAULT '',
+    steps TEXT NOT NULL DEFAULT '',
+    expected TEXT NOT NULL DEFAULT '',
+    actual TEXT NOT NULL DEFAULT '',
+    issue_url TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+INSERT INTO bugs (title, area, status, version, steps, expected, actual, issue_url, note, created_at) VALUES (
+    'Windows: blood build con el .exe anterior aún en ejecución falla con native link failed y un errno 13 a secas',
+    'compiler', 'duplicado', '0.0.28',
+    '1. blood build app.main -o app.exe (OK). 2. Ejecutar app.exe y dejarlo corriendo. 3. Repetir blood build app.main -o app.exe.',
+    'Un mensaje claro: el .exe de salida está en uso; ciérralo antes de recompilar.',
+    'error: native link failed for app.main -> app.exe seguido de un errno 13 sin explicación.',
+    'https://github.com/anomalyco/blood/issues/4298',
+    'Reproducido en la Fase 2 con rehab-server. Ya existía #4298 OPEN; no duplicar.',
+    0
+);
+INSERT INTO bugs (title, area, status, version, steps, expected, actual, issue_url, note, created_at) VALUES (
+    'Un test cuyo título coincide con una función del mismo namespace es duplicate_definition',
+    'compiler', 'duplicado', '0.0.28',
+    'En un paquete: fn greet(name: str) -> str { ... } y test "greet" { ... } en el mismo namespace.',
+    'Un test debería poder titularse igual que una función (no comparten espacio de nombres).',
+    'duplicate_definition: p.greet (first declared at fn, duplicate at test).',
+    'https://github.com/anomalyco/blood/issues/11952',
+    'Reproducido por accidente en una sonda de la Fase 5. También #12414; no duplicar.',
+    0
+)
+"""
+
 /// Migraciones en orden estricto de versión.
 priv fn migrations() -> Vec<sql.Migration> {
-    let m = Vec.with_capacity<sql.Migration>(2)
+    let m = Vec.with_capacity<sql.Migration>(3)
     m.push(sql.Migration { version: 1, name: "nucleo_inicial", up: SCHEMA_V1 })
     m.push(sql.Migration { version: 2, name: "web_push", up: SCHEMA_V2 })
+    m.push(sql.Migration { version: 3, name: "bugs_tracker", up: SCHEMA_V3 })
     m
 }
 

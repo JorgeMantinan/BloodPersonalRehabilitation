@@ -660,6 +660,12 @@ pub fn api_route(method: str, path: str, body: str) -> ApiReply needs { sql.Db, 
     if method == "GET" && path == "/api/push/config" {
         return api_push_config()
     }
+    if path == "/api/bugs" || path.starts_with("/api/bugs/") {
+        if method != "GET" && method != "POST" {
+            return ApiReply { status: 405u16, json: error_json("método no permitido") }
+        }
+        return bugs_api_route(method, path, body)
+    }
     if method == "POST" && path == "/api/push/subscribe" {
         return api_push_subscribe(body)
     }

@@ -1,0 +1,138 @@
+﻿namespace rehab
+
+// Tests del tracker de bugs (Fase 5): semilla, validaciones, CRUD y API.
+
+test "bugs: semilla inicial con dos hallazgos duplicados de upstream" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let bugs = list_bugs()?
+        assert bugs.len() == 2u64
+        // Orden: más recientes primero (id 2 = colisión de título de test, id 1 = errno 13 en Windows).
+        assert bugs[0].id == 2i64 && bugs[0].area == "compiler" && bugs[0].status == "duplicado"
+        assert bugs[0].issue_url == "https://github.com/anomalyco/blood/issues/11952"
+        assert bugs[0].steps.contains("test \"greet\"") && bugs[0].expected.contains("espacio de nombres")
+        assert bugs[1].id == 1i64 && bugs[1].issue_url == "https://github.com/anomalyco/blood/issues/4298"
+        assert bugs[1].version == "0.0.28" && bugs[1].actual.contains("native link failed")
+        assert bug_status_valid("enviado") && !bug_status_valid("cerrado")
+        assert bug_area_valid("std") && !bug_area_valid("ui")
+    }
+}
+
+test "bugs: alta con validaciones y cambios de estado/enlace" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let ok = BugCreateReq {
+            title: "std.json: ejemplo de candidato",
+            area: "std",
+            status: "reproducido",
+            version: "0.0.28",
+            steps: "1. ... 2. ...",
+            expected: "esto",
+            actual: "aquello",
+            note: "borrador",
+        }
+        assert bug_create(ok)?.is_ok()
+        let bugs = list_bugs()?
+        assert bugs.len() == 3u64 && bugs[0].id == 3i64 && bugs[0].title == "std.json: ejemplo de candidato"
+        assert bugs[0].steps == "1. ... 2. ..." && bugs[0].issue_url.is_empty()
+
+        // Validaciones.
+        assert bugs_create_rejected(BugCreateReq { title: "   " }, "title")?
+        assert bugs_create_rejected(BugCreateReq { title: "x", area: "ui" }, "area")?
+        assert bugs_create_rejected(BugCreateReq { title: "x", status: "cerrado" }, "status")?
+        assert bugs_create_rejected(BugCreateReq { title: "x", issue_url: "http://no" }, "issue_url")?
+        assert list_bugs()?.len() == 3u64
+
+        // Estado.
+        assert bugs_status_ok(3i64, "enviado")?
+        assert bugs_status_rejected(3i64, "inventado")?
+        assert !bugs_status_ok(999i64, "enviado")?
+
+        // Enlace al issue: estrena enlace y pasa de reproducido a enviado.
+        assert bugs_status_ok(3i64, "reproducido")?
+        assert bugs_issue_ok(3i64, "https://github.com/anomalyco/blood/issues/99999")?
+        let after = list_bugs()?
+        assert after[0].status == "enviado" && after[0].issue_url.ends_with("/99999")
+        assert bugs_issue_rejected(3i64, "https://example.com/x")?
+        assert !bugs_issue_ok(999i64, "https://github.com/x/y/issues/1")?
+        // Un enlace vacío no cambia el estado.
+        assert bugs_issue_ok(3i64, "")?
+        assert list_bugs()?[0].status == "enviado"
+
+        // Borrado.
+        assert bug_delete(3i64)?
+        assert !bug_delete(3i64)?
+        assert list_bugs()?.len() == 2u64
+    }
+}
+
+test "bugs: API /api/bugs (listar, crear, estado, enlace y borrar)" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let list0 = api_route("GET", "/api/bugs", "")
+        assert list0.status == 200u16
+        assert std.json.decode<BugsDto>(list0.json)?.bugs.len() == 2u64
+
+        // Crear.
+        let body = std.json.encode(BugCreateReq { title: "Bug de prueba API", area: "web", status: "idea", version: "0.0.28", steps: "pasos", expected: "e", actual: "a" })
+        let created = api_route("POST", "/api/bugs", body)
+        assert created.status == 200u16
+        let after = std.json.decode<BugsDto>(created.json)?
+        assert after.bugs.len() == 3u64 && after.bugs[0].id == 3i64 && after.bugs[0].area == "web"
+        // Validación de dominio -> 400 con detalle.
+        let invalid = api_route("POST", "/api/bugs", "{\"title\":\"   \"}")
+        assert invalid.status == 400u16 && invalid.json.contains("title")
+        // JSON roto -> 400.
+        assert api_route("POST", "/api/bugs", "{roto").status == 400u16
+
+        // Estado.
+        let st = api_route("POST", "/api/bugs/status", "{\"id\":3,\"status\":\"enviado\"}")
+        assert st.status == 200u16 && std.json.decode<BugsDto>(st.json)?.bugs[0].status == "enviado"
+        assert api_route("POST", "/api/bugs/status", "{\"id\":3,\"status\":\"nope\"}").status == 400u16
+        assert api_route("POST", "/api/bugs/status", "{\"id\":999,\"status\":\"enviado\"}").status == 404u16
+
+        // Enlace.
+        let issue = api_route("POST", "/api/bugs/issue", "{\"id\":3,\"issue_url\":\"https://github.com/anomalyco/blood/issues/123\"}")
+        assert issue.status == 200u16 && std.json.decode<BugsDto>(issue.json)?.bugs[0].issue_url.ends_with("/123")
+        assert api_route("POST", "/api/bugs/issue", "{\"id\":3,\"issue_url\":\"ftp://x\"}").status == 400u16
+
+        // Borrar y ruta desconocida.
+        let del = api_route("POST", "/api/bugs/delete", "{\"id\":3}")
+        assert del.status == 200u16 && std.json.decode<BugsDto>(del.json)?.bugs.len() == 2u64
+        assert api_route("GET", "/api/bugs/nada", "").status == 404u16
+        // El router general delega en /api/bugs.
+        assert api_route("GET", "/api/bugs", "").status == 200u16
+    }
+}
+
+priv fn bugs_create_rejected(req: BugCreateReq, want_field: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    match bug_create(req)? {
+        .Ok(_) => false,
+        .Err(Error.Invalid { field, .. }) => field == want_field,
+    }
+}
+
+priv fn bugs_status_ok(id: i64, status: str) -> bool needs { sql.Db } fails { sql.Error } {
+    match bug_set_status(id, status)? {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn bugs_status_rejected(id: i64, status: str) -> bool needs { sql.Db } fails { sql.Error } {
+    match bug_set_status(id, status)? {
+        .Ok(_) => false,
+        .Err(Error.Invalid { .. }) => true,
+    }
+}
+
+priv fn bugs_issue_ok(id: i64, url: str) -> bool needs { sql.Db } fails { sql.Error } {
+    match bug_set_issue(id, url)? {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn bugs_issue_rejected(id: i64, url: str) -> bool needs { sql.Db } fails { sql.Error } {
+    match bug_set_issue(id, url)? {
+        .Ok(_) => false,
+        .Err(Error.Invalid { .. }) => true,
+    }
+}

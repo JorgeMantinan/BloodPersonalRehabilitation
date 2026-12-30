@@ -1,0 +1,213 @@
+﻿namespace rehab
+
+// Fase 5: tracker de bugs candidatos de Blood / blood-web llevado en la propia
+// app. Estados: idea -> reproducido -> enviado -> aceptado (o duplicado/descartado).
+
+@derive(std.Json, Eq, Show, sql.Row)
+pub struct BugDto {
+    pub id: i64
+    pub title: str
+    pub area: str
+    pub status: str
+    pub version: str
+    pub steps: str
+    pub expected: str
+    pub actual: str
+    pub issue_url: str
+    pub note: str
+    pub created_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BugsDto {
+    pub bugs: Vec<BugDto>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BugCreateReq {
+    pub title: str
+    pub area: str = "compiler"
+    pub status: str = "idea"
+    pub version: str = ""
+    pub steps: str = ""
+    pub expected: str = ""
+    pub actual: str = ""
+    pub issue_url: str = ""
+    pub note: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BugStatusReq {
+    pub id: i64
+    pub status: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BugIssueReq {
+    pub id: i64
+    pub issue_url: str
+}
+
+@derive(std.Json, Eq, Show, Copy)
+pub struct BugDeleteReq {
+    pub id: i64
+}
+
+pub fn bug_status_valid(status: str) -> bool {
+    status == "idea" || status == "reproducido" || status == "enviado" || status == "aceptado" || status == "duplicado" || status == "descartado"
+}
+
+pub fn bug_area_valid(area: str) -> bool {
+    area == "compiler" || area == "std" || area == "web" || area == "install" || area == "other"
+}
+
+pub fn list_bugs() -> Vec<BugDto> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, title, area, status, version, steps, expected, actual, issue_url, note, created_at
+        FROM bugs ORDER BY id DESC
+    """.query_as<BugDto>()?
+}
+
+pub fn bug_create(req: BugCreateReq) -> Result<(), Error> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if req.title.trim().is_empty() {
+        return .Err(Error.Invalid { field: "title", reason: "vacío" })
+    }
+    if !bug_area_valid(req.area) {
+        return .Err(Error.Invalid { field: "area", reason: "área desconocida" })
+    }
+    if !bug_status_valid(req.status) {
+        return .Err(Error.Invalid { field: "status", reason: "estado desconocido" })
+    }
+    if !req.issue_url.is_empty() && !req.issue_url.starts_with("https://github.com/") {
+        return .Err(Error.Invalid { field: "issue_url", reason: "debe ser un enlace https de GitHub" })
+    }
+    let now = now_seconds()
+    sql"""
+        INSERT INTO bugs (title, area, status, version, steps, expected, actual, issue_url, note, created_at)
+        VALUES (${req.title}, ${req.area}, ${req.status}, ${req.version}, ${req.steps}, ${req.expected}, ${req.actual}, ${req.issue_url}, ${req.note}, $now)
+    """.exec()?
+    .Ok(())
+}
+
+pub fn bug_set_status(id: i64, status: str) -> Result<bool, Error> needs { sql.Db } fails { sql.Error } {
+    if !bug_status_valid(status) {
+        return .Err(Error.Invalid { field: "status", reason: "estado desconocido" })
+    }
+    .Ok(sql"UPDATE bugs SET status = $status WHERE id = $id".exec()? > 0)
+}
+
+/// Fija el enlace al issue; si se estrena enlace y estaba en idea/reproducido pasa a enviado.
+pub fn bug_set_issue(id: i64, issue_url: str) -> Result<bool, Error> needs { sql.Db } fails { sql.Error } {
+    if !issue_url.is_empty() && !issue_url.starts_with("https://github.com/") {
+        return .Err(Error.Invalid { field: "issue_url", reason: "debe ser un enlace https de GitHub" })
+    }
+    if issue_url.is_empty() {
+        .Ok(sql"UPDATE bugs SET issue_url = $issue_url WHERE id = $id".exec()? > 0)
+    } else {
+        .Ok(sql"""
+            UPDATE bugs SET issue_url = $issue_url,
+                status = CASE WHEN status IN ('idea', 'reproducido') THEN 'enviado' ELSE status END
+            WHERE id = $id
+        """.exec()? > 0)
+    }
+}
+
+pub fn bug_delete(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM bugs WHERE id = $id".exec()? > 0
+}
+
+priv fn bugs_list_reply() -> ApiReply needs { sql.Db } {
+    let r = try { list_bugs()? }
+    match r {
+        .Ok(bugs) => ApiReply { status: 200u16, json: std.json.encode(BugsDto { bugs }) },
+        .Err(_) => ApiReply { status: 500u16, json: error_json("error de base de datos") },
+    }
+}
+
+priv fn db_failed() -> ApiError {
+    ApiError.Server { message: "error de base de datos" }
+}
+
+priv fn bugs_create_handler(body: str) -> Result<ApiReply, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<BugCreateReq>(body)? }) else {
+        return .Err(ApiError.BadRequest { message: "JSON inválido" })
+    }
+    let created = bug_create(req) catch {
+        _ => return .Err(db_failed()),
+    }
+    match created {
+        .Ok(_) => .Ok(bugs_list_reply()),
+        .Err(Error.Invalid { field, reason }) => .Err(ApiError.BadRequest { message: "${field}: ${reason}" }),
+    }
+}
+
+priv fn bugs_status_handler(body: str) -> Result<ApiReply, ApiError> needs { sql.Db } {
+    let .Ok(req) = (try { std.json.decode<BugStatusReq>(body)? }) else {
+        return .Err(ApiError.BadRequest { message: "JSON inválido" })
+    }
+    let updated = bug_set_status(req.id, req.status) catch {
+        _ => return .Err(db_failed()),
+    }
+    let ok = match updated {
+        .Ok(v) => v,
+        .Err(Error.Invalid { field, reason }) => return .Err(ApiError.BadRequest { message: "${field}: ${reason}" }),
+    }
+    if !ok {
+        return .Err(ApiError.NotFound { message: "bug inexistente" })
+    }
+    .Ok(bugs_list_reply())
+}
+
+priv fn bugs_issue_handler(body: str) -> Result<ApiReply, ApiError> needs { sql.Db } {
+    let .Ok(req) = (try { std.json.decode<BugIssueReq>(body)? }) else {
+        return .Err(ApiError.BadRequest { message: "JSON inválido" })
+    }
+    let updated = bug_set_issue(req.id, req.issue_url) catch {
+        _ => return .Err(db_failed()),
+    }
+    let ok = match updated {
+        .Ok(v) => v,
+        .Err(Error.Invalid { field, reason }) => return .Err(ApiError.BadRequest { message: "${field}: ${reason}" }),
+    }
+    if !ok {
+        return .Err(ApiError.NotFound { message: "bug inexistente" })
+    }
+    .Ok(bugs_list_reply())
+}
+
+priv fn bugs_delete_handler(body: str) -> Result<ApiReply, ApiError> needs { sql.Db } {
+    let .Ok(req) = (try { std.json.decode<BugDeleteReq>(body)? }) else {
+        return .Err(ApiError.BadRequest { message: "JSON inválido" })
+    }
+    let _deleted = bug_delete(req.id) catch {
+        _ => return .Err(db_failed()),
+    }
+    .Ok(bugs_list_reply())
+}
+
+priv fn bugs_reply(move result: Result<ApiReply, ApiError>) -> ApiReply {
+    match result {
+        .Ok(reply) => reply,
+        .Err(ApiError.BadRequest { message }) => ApiReply { status: 400u16, json: error_json(message) },
+        .Err(ApiError.NotFound { message }) => ApiReply { status: 404u16, json: error_json(message) },
+        .Err(ApiError.Server { message }) => ApiReply { status: 500u16, json: error_json(message) },
+    }
+}
+
+/// Rutas del tracker: GET/POST /api/bugs, POST /api/bugs/status|issue|delete.
+pub fn bugs_api_route(method: str, path: str, body: str) -> ApiReply needs { sql.Db, std.sys.Clock } {
+    let result: Result<ApiReply, ApiError> = if method == "GET" && path == "/api/bugs" {
+        .Ok(bugs_list_reply())
+    } else if method == "POST" && path == "/api/bugs" {
+        bugs_create_handler(body)
+    } else if method == "POST" && path == "/api/bugs/status" {
+        bugs_status_handler(body)
+    } else if method == "POST" && path == "/api/bugs/issue" {
+        bugs_issue_handler(body)
+    } else if method == "POST" && path == "/api/bugs/delete" {
+        bugs_delete_handler(body)
+    } else {
+        .Err(ApiError.NotFound { message: "ruta no encontrada" })
+    }
+    bugs_reply(result)
+}

@@ -120,7 +120,7 @@ priv fn store_invalid_reminder_rejected(r: Reminder) -> bool needs { sql.Db } fa
 
 test "store: catálogo de ejercicios (alta, búsqueda, upsert y filtro)" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
-        assert ensure_schema()? == 2u64
+        assert ensure_schema()? == 3u64
         assert ensure_schema()? == 0u64
 
         let walk = store_walk()
