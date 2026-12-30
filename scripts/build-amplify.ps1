@@ -58,10 +58,12 @@ finally {
     if ($null -ne $origWasm) { [IO.File]::WriteAllBytes($wasm, $origWasm) }
 }
 Write-Host ""
-Write-Host "Build Amplify listo (API_BASE=$api):"
+Write-Host "Build Amplify Gen 3 listo (API_BASE=$api):"
 Write-Host "  carpeta: $outPath"
-Write-Host "  zip:     $zipPath"
+Write-Host "  zip opcional: $zipPath"
 Write-Host ""
-Write-Host "Para desplegar manualmente en Amplify Hosting sube ese zip y arranca el servidor con:"
-Write-Host "  .\rehab\target\rehab-server.exe --port 8090 --cors-origin https://<rama>.<appid>.amplifyapp.com"
+Write-Host "Despliega con:"
+Write-Host "  powershell -ExecutionPolicy Bypass -File scripts\deploy-amplify.ps1"
+Write-Host "  (o: aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplify --app rehabmanti)"
+Write-Host "El servidor debe tener CORS para https://rehabmanti.amplify.app (ya guardado en settings)."
 Write-Host "El móvil necesitará Tailscale activo para llegar a la API (el estático sí es público)."

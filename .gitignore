@@ -15,6 +15,10 @@ dist-amplify.zip
 target/
 *.wasm
 
+# AWS Amplify Gen 3 local
+.amplify/
+amplify.local.json
+
 # Node (web framework experimental de Blood)
 node_modules/
 

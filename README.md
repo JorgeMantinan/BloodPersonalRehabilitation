@@ -9,7 +9,7 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 - **Fase 3** — avisos: alertas dentro de la app + Web Push VAPID en el backend + HTTPS con Tailscale Serve: ✅
 - **Fase 4** — RAG con créditos AWS: S3 + Bedrock Knowledge Base sobre S3 Vectors + Amazon Nova Micro, con SigV4 implementado en Blood: ✅
 - **Fase 5** — caza de bugs en `anomalyco/blood` (paralelo, en curso): tracker en la app (pestaña **Bugs**); primer barrido con 2 hallazgos ya reportados upstream (#4298 y #11952)
-- **Fase 6** — despliegue estático en Amplify: ✅ app `rehab` (`dj2e5rcwr79py`, eu-north-1, rama `rehabmanti`) en **https://rehabmanti.dj2e5rcwr79py.amplifyapp.com/**; backend local con CORS para ese origen y `API_BASE` Tailscale
+- **Fase 6** — despliegue estático en Amplify Gen 3: ✅ app `rehabmanti` (eu-north-1, entorno `production`) en **https://rehabmanti.amplify.app/**; backend local con CORS para ese origen y `API_BASE` Tailscale
 
 ## Estructura
 
@@ -21,7 +21,8 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 | `data/` | **Ignorado por git.** Documentos personales (`guia_actualizada_C6_hombro_mano_programador.pdf`, `propuestas_de_chatgpt.txt`, texto extraído en `data/txt/`), semilla `data/catalogo_inicial.json` y base SQLite `data/rehab.db`. Nunca se sube al repo. |
 | `scripts/build-web.ps1` | Compila todo (check + lint + test + WASM + sitio + servidor); para `rehab-server` antes si estaba corriendo. |
 | `scripts/build-amplify.ps1` | Genera `site/dist-amplify` + zip (rutas con `/`) para Amplify con `API_BASE` apuntando al backend Tailscale; restaura `webapp/config.blood` y `app.wasm` al terminar. No despliega. |
-| `scripts/deploy-amplify.ps1` | Ejecuta `build-amplify.ps1`, crea el deployment en Amplify (`dj2e5rcwr79py`, rama `rehabmanti`), sube el zip, espera el job y muestra la URL. |
+| `scripts/deploy-amplify.ps1` | Ejecuta `build-amplify.ps1` y `aws amplifygen3 deploy -e production --prebuilt site/dist-amplify --app rehabmanti` (AWS Amplify Gen 3). |
+| `amplify.jsonc` | Configuración de Amplify Gen 3: `name: rehabmanti`, `output_directory: site/dist-amplify`, `spa_fallback: /index.html`, entornos `production`/`preview`. |
 
 ## Compilar
 
@@ -119,27 +120,29 @@ Infraestructura creada en AWS (cuenta `499043705944`, región `eu-north-1`, perf
 - **XSS:** la SPA renderiza los textos del usuario (avisos, bugs, respuestas RAG) escapados con `v.text`; verificado en Chrome headless con títulos que contienen `<img onerror>`/`<script>`. El service worker no cachea `/api/*`.
 - **Recomendado:** no uses `tailscale funnel` ni publiques el puerto 8090 en el router.
 
-## Despliegue en Amplify (Fase 6)
+## Despliegue en Amplify Gen 3 (Fase 6)
 
 El backend sigue en tu PC; Amplify solo sirve el estático (HTML/WASM/PWA).
 
-- **App:** `rehab` · id **`dj2e5rcwr79py`** · región `eu-north-1` · rama `rehabmanti` · **https://rehabmanti.dj2e5rcwr79py.amplifyapp.com/**
-- Como la API vive en Tailscale, la SPA compilada para Amplify lleva `API_BASE=https://desktop-lmacuop.tail5d62b5.ts.net` y el servidor tiene guardado `cors_origin=https://rehabmanti.dj2e5rcwr79py.amplifyapp.com` en `settings` (CORS + preflight `OPTIONS` 204).
+- **App:** `rehabmanti` · región `eu-north-1` · entorno `production` · **https://rehabmanti.amplify.app/**
+- Se usa **AWS Amplify Gen 3** (`aws amplifygen3`), que da el dominio `https://<app>.amplify.app` (igual que `mantienglish.amplify.app` en el otro proyecto). La configuración vive en `amplify.jsonc` (`name: rehabmanti`, `output_directory: site/dist-amplify`, `spa_fallback: /index.html`).
+- Como la API vive en Tailscale, la SPA compilada para Amplify lleva `API_BASE=https://desktop-lmacuop.tail5d62b5.ts.net` y el servidor tiene guardado `cors_origin=https://rehabmanti.amplify.app` en `settings` (CORS + preflight `OPTIONS` 204).
 
 ```powershell
-# Reconstruir y desplegar todo (build-amplify + upload + start-deployment + espera):
+# Reconstruir y desplegar todo (build-amplify + aws amplifygen3 deploy --prebuilt):
 powershell -ExecutionPolicy Bypass -File scripts\deploy-amplify.ps1
-# Solo regenerar el zip local sin desplegar:
+# Equivalente manual:
 powershell -ExecutionPolicy Bypass -File scripts\build-amplify.ps1 -ApiBase https://desktop-lmacuop.tail5d62b5.ts.net
+aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplify --app rehabmanti
 # Arrancar el servidor con CORS para el origen de Amplify (queda persistido; no hace falta en cada arranque):
-.\rehab\target\rehab-server.exe --port 8090 --cors-origin https://rehabmanti.dj2e5rcwr79py.amplifyapp.com
+.\rehab\target\rehab-server.exe --port 8090 --cors-origin https://rehabmanti.amplify.app
 ```
 
 - El estático de Amplify es público, pero **los datos no**: las llamadas a `/api/*` van a `desktop-lmacuop.tail5d62b5.ts.net`, que solo responde dentro de tu tailnet. El móvil necesita **Tailscale activo** (igual que con la PWA actual).
-- **Permiso de red local de Chrome:** al abrir la web de Amplify, Chrome puede pedir permiso para acceder a dispositivos de la red local (o bloquear la primera petición con `Failed to fetch` / "Sin conexión con el servidor"). Si aparece el error, permite el acceso a la red local para `rehabmanti.dj2e5rcwr79py.amplifyapp.com` en los ajustes del sitio y recarga. En Chrome headless se verificó desactivando el chequeo `LocalNetworkAccessChecks`; con el permiso concedido funciona igual en el navegador normal.
+- **Permiso de red local de Chrome:** al abrir la web de Amplify, Chrome puede pedir permiso para acceder a dispositivos de la red local (o bloquear la primera petición con `Failed to fetch` / "Sin conexión con el servidor"). Si aparece el error, permite el acceso a la red local para `rehabmanti.amplify.app` en los ajustes del sitio y recarga. En Chrome headless se verificó desactivando el chequeo `LocalNetworkAccessChecks`; con el permiso concedido funciona igual en el navegador normal.
 - El service worker/PWA de Amplify es otro origen: para instalarlo desde ahí hay que abrir la URL de Amplify y volver a activar push en ese dispositivo (la PWA actual de Tailscale sigue funcionando igual).
 - `--cors-origin` envía `Access-Control-Allow-Origin` solo a ese origen exacto y responde `OPTIONS` (204) para el preflight; sin flag, CORS está desactivado (mismo origen). La validación de `Host` y el `Content-Type: application/json` siguen activos.
-- El zip debe tener entradas con `/` (el script usa `ZipArchive`; `Compress-Archive` en Windows escribe `\` y Amplify devuelve 404 en `/assets/*`). `site/dist-amplify*` está ignorado en git; el despliegue se hace con la CLI/consola de Amplify, no desde GitHub.
+- `aws amplifygen3 deploy --prebuilt site/dist-amplify` sube el directorio ya construido; no usa el GitHub del repo ni build en la nube. `site/dist-amplify*` está ignorado en git (el zip es opcional para copias). El antiguo despliegue clásico (`*.amplifyapp.com`) se eliminó.
 
 ## API JSON (las mutaciones devuelven el resumen actualizado)
 
@@ -181,7 +184,7 @@ blood test    # 61 tests (dominio + property + API + HTTP + push/VAPID + SigV4/R
 - Fase 4: `sigv4_tests.blood` valida la firma contra dos vectores fijos (oráculo Node: GET IAM y POST Bedrock con token de sesión) y `rag_tests.blood` el parseo de respuestas con citas, el cuerpo de la petición y los endpoints. Además, verificado en vivo: `/api/ask` contra Bedrock real (respuesta + citas del PDF en ~3-4 s) y en Chrome headless pulsando la pestaña Preguntar.
 - Fase 5: `bugs_tests.blood` cubre semilla, validaciones, CRUD y `/api/bugs`; `webapp/app_tests.blood` cubre el flujo completo de la pestaña Bugs. Verificado en Chrome headless (con BD temporal): alta de bug con HTML en el título sin XSS, limpieza del formulario tras guardar, cambio de estado, enlace al issue, borrado y limpieza de los campos de Registrar tras guardar una serie.
 - Seguridad HTTP: `http_tests.blood` cubre `host_allowed` (DNS rebinding), `is_json_content_type`, `clean_cors_origin` y el rechazo 400/415 en `dispatch`; `webapp/app_tests.blood` prueba `api_url_with` con base vacía/con barra/sin barra. Verificado en vivo contra Tailscale (`Host *.ts.net` → 200), `Host: evil.example` → 400, POST `text/plain`/form → 415, preflight CORS con `--cors-origin` → 204 + `Access-Control-Allow-Origin`, y la SPA completa en Chrome headless.
-- Fase 6 (desplegado): `scripts/deploy-amplify.ps1` construye y despliega en Amplify (`rehabmanti` job 1 `SUCCEED`); `https://rehabmanti.dj2e5rcwr79py.amplifyapp.com/` sirve index/WASM (`application/wasm`, 200) y el servidor responde CORS/preflight para ese origen. Verificado en Chrome headless con el permiso de red local: la SPA de Amplify carga el resumen y responde una pregunta RAG con citas llamando a la API en Tailscale; `blood test` 61/61.
+- Fase 6 (desplegado en Amplify Gen 3): `aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplify --app rehabmanti` → **https://rehabmanti.amplify.app/** (deployment actual `bgvcqid9bn`, `SUCCEEDED`); WASM `application/wasm` 200 y CORS/preflight correctos para ese origen. Verificado en Chrome headless con el permiso de red local: la SPA de Amplify carga el resumen y responde una pregunta RAG con citas llamando a la API en Tailscale; `blood test` 61/61.
 - Verificado además a mano: Chrome headless ejecutando la SPA real con alerta visible al minuto programado; sonda contra un mock HTTP en Node que descifró el push (`"Hola push desde Blood"`) y verificó el JWT; preflight contra `fcm.googleapis.com`; y servidor multiplexado respondiendo en ~5 ms con conexiones ociosas abiertas.
 
 ## Notas

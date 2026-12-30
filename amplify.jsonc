@@ -1,0 +1,11 @@
+{
+  "name": "rehabmanti",
+  "deploy": {
+    "output_directory": "site/dist-amplify"
+  },
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "spa_fallback": "/index.html"
+}
