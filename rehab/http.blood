@@ -249,9 +249,117 @@ priv fn read_http_request(fd: std.os.Fd) -> Option<(str, str, str)> needs { std.
     .Some((head.method, head.target, body))
 }
 
-/// Bucle del servidor: acepta conexiones en `host:port` (socket no bloqueante),
-/// responde una a una y cada pocos segundos ejecuta el planificador Web Push.
-/// Pensado para la LAN doméstica (un solo usuario, tráfico bajo).
+// --- Servidor concurrente ligero (multiplexado, sin bloquearse con conexiones ociosas) ---
+
+priv const MAX_CONNECTIONS: u64 = 64u64
+priv const CONN_TIMEOUT_NS: u64 = 15_000_000_000u64
+
+/// Conexión TCP en curso. Guardamos el descriptor como entero (`std.os.from_raw`
+/// al usarlo) para que la lista sea un Vec normal sin valores lineales.
+struct Conn {
+    raw: i32
+    buf: std.bytes.Bytes
+    started_ns: u64
+    header_end: i64
+    method: str
+    target: str
+    total: u64
+    done: bool
+}
+
+priv fn conn_close(raw: i32) needs { std.sys.Net } {
+    if raw >= 0 {
+        let fd = std.os.from_raw(raw)
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn conn_set_nonblocking(raw: i32, on: bool) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let res = try { std.sys.Net.set_nonblocking(fd, on)? }
+    let _ = std.os.into_raw(move fd)
+    match res {
+        .Ok(_) => true
+        .Err(_) => false,
+    }
+}
+
+/// Lee lo que haya disponible sin bloquear. >0 bytes leídos, 0 = nada por ahora
+/// (WouldBlock), -1 = EOF o error (la conexión debe cerrarse).
+priv fn conn_try_read(raw: i32, mut buf: std.bytes.Bytes) -> i64 needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let res = try { std.sys.Net.recv_upto(fd, mut buf, 4096u64)? }
+    let _ = std.os.into_raw(move fd)
+    match res {
+        .Ok(n) => {
+            if n == 0u64 {
+                -1i64
+            } else {
+                n.to_i64()
+            }
+        }
+        .Err(e) => {
+            if e.kind is std.sys.IoKind.WouldBlock {
+                0i64
+            } else {
+                -1i64
+            }
+        },
+    }
+}
+
+/// Envía toda la respuesta (modo bloqueante solo durante el envío) y devuelve si fue bien.
+priv fn conn_send_all(raw: i32, bytes: [u8]) -> bool needs { std.sys.Net } {
+    let fd = std.os.from_raw(raw)
+    let nb = try { std.sys.Net.set_nonblocking(fd, false)? }
+    let sent_ok = match nb {
+        .Ok(_) => {
+            let s = try { std.sys.Net.send(fd, bytes)? }
+            match s {
+                .Ok(_) => true
+                .Err(_) => false,
+            }
+        }
+        .Err(_) => false,
+    }
+    let _ = std.os.into_raw(move fd)
+    sent_ok
+}
+
+/// Acepta todas las conexiones pendientes que quepan en la tabla.
+priv fn accept_pending(listener: std.os.Fd, mut conns: Vec<Conn>, now_ns: u64) needs { std.sys.Net } {
+    let more = true
+    while more {
+        if conns.len() >= MAX_CONNECTIONS {
+            break
+        }
+        let accepted = try { std.sys.Net.accept(listener)? }
+        match accepted {
+            .Ok(conn) => {
+                let raw = std.os.into_raw(move conn)
+                if !conn_set_nonblocking(raw, true) {
+                    conn_close(raw)
+                    continue
+                }
+                conns.push(Conn {
+                    raw,
+                    buf: std.bytes.Bytes.with_capacity(2048u64),
+                    started_ns: now_ns,
+                    header_end: -1i64,
+                    method: "",
+                    target: "",
+                    total: 0u64,
+                    done: false,
+                })
+            }
+            .Err(_) => break,
+        }
+    }
+}
+
+/// Bucle del servidor: multiplexa conexiones en un solo hilo (ninguna conexión
+/// ociosa bloquea a las demás), responde una petición por conexión y cada 5 s
+/// ejecuta el planificador Web Push. Pensado para la LAN doméstica.
 pub fn serve(dist_dir: str, host: str, port: u16, push_subject: str) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Stdio, sql.Db } fails { std.sys.IoError } {
     let ip = std.sys.Ipv4Addr.parse(host) ?? std.sys.Ipv4Addr.UNSPECIFIED
     let addr = std.sys.SocketAddr.V4 { ip, port }
@@ -265,11 +373,12 @@ pub fn serve(dist_dir: str, host: str, port: u16, push_subject: str) needs { std
             fail e
         }
     }
+    let conns = Vec.with_capacity<Conn>(MAX_CONNECTIONS)
     let stop = false
     let last_push_ns = std.sys.Clock.now()
     while !stop {
-        // Planificador Web Push cada 5 s, aunque no haya peticiones.
         let now_ns = std.sys.Clock.now()
+        // Planificador Web Push cada 5 s, aunque no haya peticiones.
         if now_ns >= last_push_ns + 5_000_000_000u64 {
             last_push_ns = now_ns
             let wall = std.sys.Clock.wall()
@@ -279,31 +388,146 @@ pub fn serve(dist_dir: str, host: str, port: u16, push_subject: str) needs { std
                 std.sys.Stdio.write_out("rehab: push enviados: $sent\n") ?? ()
             }
         }
-        let accepted = try { std.sys.Net.accept(listener)? }
-        match accepted {
-            .Ok(conn) => {
-                let req = read_http_request(conn)
-                match req {
-                    .Some((method, target, body)) => {
-                        let include_body = method != "HEAD"
-                        let resp = dispatch(dist_dir, HttpReq { method, target, body })
-                        let bytes = render_response(resp, include_body)
-                        std.sys.Net.send(conn, bytes.view_of()) ?? ()
-                    }
-                    .None => {
-                        let resp = text_response(400u16, "Petición inválida\n")
-                        let bytes = render_response(resp, true)
-                        std.sys.Net.send(conn, bytes.view_of()) ?? ()
-                    }
-                }
-                std.sys.Net.close_quiet(move conn)
+        accept_pending(listener, mut conns, now_ns)
+        let worked = false
+        for i in 0..conns.len() {
+            if conns[i].done {
+                continue
             }
-            .Err(e) => {
-                if e.kind is std.sys.IoKind.WouldBlock {
-                    std.time.sleep(std.time.millis(40i64))
-                } else {
-                    std.time.sleep(std.time.millis(200i64))
+            // 1) Cabeceras hasta \r\n\r\n
+            if conns[i].header_end < 0i64 {
+                if conns[i].buf.len() > MAX_HEADER_BYTES {
+                    conn_close(conns[i].raw)
+                    conns[i].raw = -1
+                    conns[i].done = true
+                    continue
                 }
+                let raw = conns[i].raw
+                let n = conn_try_read(raw, mut conns[i].buf)
+                if n > 0i64 {
+                    worked = true
+                }
+                if n < 0i64 {
+                    conn_close(conns[i].raw)
+                    conns[i].raw = -1
+                    conns[i].done = true
+                    continue
+                }
+                let he = {
+                    let v = conns[i].buf.view_of()
+                    find_bytes(v, b"\r\n\r\n")
+                }
+                if he >= 0i64 {
+                    let hlen = he.to_u64()
+                    let head_text = {
+                        let v = conns[i].buf.view_of()
+                        std.text.from_utf8_lossy(v[0..hlen])
+                    }
+                    match parse_request_head(head_text) {
+                        .Some(head) => {
+                            if head.content_length > MAX_BODY_BYTES {
+                                conn_close(conns[i].raw)
+                                conns[i].raw = -1
+                                conns[i].done = true
+                                continue
+                            }
+                            conns[i].header_end = he
+                            conns[i].method = head.method
+                            conns[i].target = head.target
+                            conns[i].total = hlen + 4u64 + head.content_length
+                            worked = true
+                        }
+                        .None => {
+                            conn_close(conns[i].raw)
+                            conns[i].raw = -1
+                            conns[i].done = true
+                            continue
+                        }
+                    }
+                }
+            }
+            // 2) Cuerpo hasta Content-Length y despacho
+            if conns[i].header_end >= 0i64 && !conns[i].done {
+                if conns[i].buf.len() < conns[i].total {
+                    let raw = conns[i].raw
+                    let n = conn_try_read(raw, mut conns[i].buf)
+                    if n < 0i64 {
+                        conn_close(conns[i].raw)
+                        conns[i].raw = -1
+                        conns[i].done = true
+                        continue
+                    }
+                    if n > 0i64 {
+                        worked = true
+                    }
+                }
+                if conns[i].buf.len() >= conns[i].total {
+                    let hlen = conns[i].header_end.to_u64()
+                    let total = conns[i].total
+                    let body = {
+                        let v = conns[i].buf.view_of()
+                        std.text.from_utf8_lossy(v[hlen + 4u64..total])
+                    }
+                    let method = conns[i].method.clone()
+                    let target = conns[i].target.clone()
+                    let resp = dispatch(dist_dir, HttpReq { method: method.clone(), target, body })
+                    let include_body = method != "HEAD"
+                    let bytes = render_response(resp, include_body)
+                    let _ok = conn_send_all(conns[i].raw, bytes.view_of())
+                    conn_close(conns[i].raw)
+                    conns[i].raw = -1
+                    conns[i].done = true
+                    worked = true
+                }
+            }
+            // 3) Caducidad: preconnect o clientes lentos no se quedan para siempre
+            if !conns[i].done && now_ns >= conns[i].started_ns + CONN_TIMEOUT_NS {
+                conn_close(conns[i].raw)
+                conns[i].raw = -1
+                conns[i].done = true
+            }
+        }
+        // 4) Compactar la tabla (pop desde el final y reinsertar las vivas)
+        let any_done = false
+        for i in 0..conns.len() {
+            if conns[i].done {
+                any_done = true
+            }
+        }
+        if any_done {
+            let kept = Vec.with_capacity<Conn>(conns.len() + 1u64)
+            let draining = true
+            while draining {
+                let popped = try conns.pop()
+                match popped {
+                    .Ok(c) => {
+                        if !c.done {
+                            kept.push(move c)
+                        }
+                    }
+                    .Err(_) => {
+                        draining = false
+                    }
+                }
+            }
+            conns = kept
+        }
+        if !worked {
+            std.time.sleep(std.time.millis(10i64))
+        }
+    }
+    // Cerrar lo que quede colgado y el listener.
+    let closing = true
+    while closing {
+        let popped = try conns.pop()
+        match popped {
+            .Ok(c) => {
+                if c.raw >= 0 && !c.done {
+                    conn_close(c.raw)
+                }
+            }
+            .Err(_) => {
+                closing = false
             }
         }
     }
