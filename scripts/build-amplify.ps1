@@ -38,7 +38,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "generación de $OutDir falló" }
 
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-    Compress-Archive -Path (Join-Path $outPath "*") -DestinationPath $zipPath -Force
+    # Zip con separadores '/' (Compress-Archive en Windows escribe '\' y Amplify
+    # entonces no encuentra /assets/* ni /icons/*).
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $fullOut = (Resolve-Path $outPath).Path.TrimEnd('\')
+    $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        Get-ChildItem -Path $fullOut -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($fullOut.Length + 1).Replace('\', '/')
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+        }
+    }
+    finally {
+        $zip.Dispose()
+    }
 }
 finally {
     [IO.File]::WriteAllBytes($cfg, $origCfg)
