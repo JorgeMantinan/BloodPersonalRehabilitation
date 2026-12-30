@@ -1,0 +1,297 @@
+﻿namespace rehab
+
+// Tests de Web Push (Fase 3): vector RFC 8291 generado con Node.js como oráculo,
+// VAPID ES256 verificado con tls.ecdsa_verify, helpers y persistencia/API.
+
+// Vector aes128gcm (mismos valores que produce un oráculo Node.js con webcrypto).
+priv const V_UA_PUB: str = "042d2628e92d36fd2e398752f6baa0b66e99a654b2b1f1780abc677f1a5fb5e461bc2fe40eb0cc0b7b7c95f832c1e44249eb37e2b61cbbd4b6a54dac9625a1f463"
+priv const V_AS_PRIV: str = "43299def7745e0c0781b499b5ca314f5f8afb2397dacb8a1905e5e75f279c764"
+priv const V_AS_PUB: str = "04eaf007a33a92609642f8dfd357a1bbd310c1b0f2779cc36152b77cf1dc312362cea6e934fcaa896d027e223ac582d55f5605b952a58e6240c17fa7d3176fc4ea"
+priv const V_AUTH: str = "e3052727f7bd1b49b38ba3bc678cca13"
+priv const V_SALT: str = "fa7eb9ba8f215639d7860fba6514e258"
+priv const V_SHARED: str = "5b2e7f44662e6b1cf1121e3df58aa5f032c429f1c3abd517fe40177c2c1118f1"
+priv const V_BODY: str = "fa7eb9ba8f215639d7860fba6514e258000010004104eaf007a33a92609642f8dfd357a1bbd310c1b0f2779cc36152b77cf1dc312362cea6e934fcaa896d027e223ac582d55f5605b952a58e6240c17fa7d3176fc4ea68e1bedb1102fe97ddb0f70c249cc85ec1e19b01ca5f6642fd8c9e300d07b4032841309218baaf5bbeffb471ae54636d965b09f0a0b9c8249cb4"
+
+priv fn hex_vec(s: str) -> Vec<u8> {
+    let r = try { std.enc.hex_decode_vec(s)? }
+    match r { .Ok(v) => v, .Err(_) => [] }
+}
+
+priv fn hex32(s: str) -> [u8; 32] {
+    let bytes = hex_vec(s)
+    let out = [0u8; 32]
+    if bytes.len() == 32u64 {
+        for i in 0..32u64 {
+            out[i] = bytes[i]
+        }
+    }
+    out
+}
+
+priv fn hex16(s: str) -> [u8; 16] {
+    let bytes = hex_vec(s)
+    let out = [0u8; 16]
+    if bytes.len() == 16u64 {
+        for i in 0..16u64 {
+            out[i] = bytes[i]
+        }
+    }
+    out
+}
+
+priv fn hex65(s: str) -> [u8; 65] {
+    let bytes = hex_vec(s)
+    let out = [0u8; 65]
+    if bytes.len() == 65u64 {
+        for i in 0..65u64 {
+            out[i] = bytes[i]
+        }
+    }
+    out
+}
+
+priv fn der_int_bytes(part: [u8]) -> Vec<u8> {
+    let start = 0u64
+    while start + 1u64 < part.len() && part[start] == 0u8 {
+        start += 1u64
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x02u8)
+    let high = (part[start] & 0x80u8) != 0u8
+    let len = part.len() - start + if high { 1u64 } else { 0u64 }
+    out.push_byte(len.to_u8())
+    if high {
+        out.push_byte(0u8)
+    }
+    out.push_bytes(part[start..part.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn raw_to_der(raw: [u8; 64]) -> Vec<u8> {
+    let r = der_int_bytes(raw[0..32])
+    let s = der_int_bytes(raw[32..64])
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x30u8)
+    out.push_byte((r.len() + s.len()).to_u8())
+    out.push_bytes(r.view_of())
+    out.push_bytes(s.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "push: cifrado aes128gcm coincide byte a byte con el oráculo (RFC 8291)" {
+    let ua_priv = hex32(V_UA_PUB)
+    let _ = ua_priv
+    let ua_pub = hex65(V_UA_PUB)
+    let as_priv = hex32(V_AS_PRIV)
+    let auth = hex16(V_AUTH)
+    let salt = hex16(V_SALT)
+
+    // La clave pública efímera se deriva de la privada.
+    let as_pub = p256_public_of(as_priv)
+    assert std.enc.hex_str(as_pub) == V_AS_PUB
+
+    // ECDH P-256 (pkg/tls) da el mismo secreto que el oráculo.
+    let secret = tls.p256_shared(as_priv, ua_pub) catch { _ => { assert false; return } }
+    let shared = tls.Secret32.expose(secret)
+    tls.Secret32.wipe(move secret)
+    assert std.enc.hex_str(shared) == V_SHARED
+
+    // RFC 8291 completo: salt || rs(4096) || idlen(65) || as_pub || ciphertext+tag.
+    let plain_buf = std.bytes.of_str("Es la hora de tu aviso: Pausa ergonómica")
+    let body = encrypt_push(ua_pub, auth, plain_buf.view_of(), as_priv, salt) catch { _ => { assert false; return } }
+    assert std.enc.hex_str(body.view_of()) == V_BODY
+
+    // La suscripción codificada en base64url se decodifica a la misma clave.
+    let ua_pub_b64 = b64u(ua_pub)
+    let .Some(decoded_pub) = decode_p256_point(ua_pub_b64) else { assert false; return }
+    assert std.enc.hex_str(decoded_pub) == V_UA_PUB
+    let auth_b64 = b64u(auth)
+    let .Some(decoded_auth) = decode_auth_secret(auth_b64) else { assert false; return }
+    assert std.enc.hex_str(decoded_auth) == V_AUTH
+}
+
+test "push: VAPID JWT ES256 verificable y con claims correctos" {
+    let as_priv = hex32(V_AS_PRIV)
+    let pubkey = p256_public_of(as_priv)
+    let pub_b64 = b64u(pubkey)
+    let endpoint = "https://fcm.googleapis.com/fcm/send/abc123"
+    let now = 1_767_225_600i64
+    let jwt = vapid_jwt(as_priv, endpoint, "mailto:rehab@example.com", now) catch { _ => { assert false; return } }
+
+    let parts = jwt.split(".")
+    assert parts.len() == 3u64
+    let header_raw = b64u_decode(parts[0]) ?? []
+    assert std.text.from_utf8_lossy(header_raw.view_of()) == "{\"typ\":\"JWT\",\"alg\":\"ES256\"}"
+    let claims_raw = b64u_decode(parts[1]) ?? []
+    let claims = std.text.from_utf8_lossy(claims_raw.view_of())
+    assert claims.contains("\"aud\":\"https://fcm.googleapis.com\"")
+    assert claims.contains("\"exp\":${now + 12i64 * 3_600i64}")
+    assert claims.contains("\"sub\":\"mailto:rehab@example.com\"")
+
+    // Firma r||s (64 bytes) verificada con la clave pública P-256.
+    let sig_raw_v = b64u_decode(parts[2]) ?? []
+    assert sig_raw_v.len() == 64u64
+    let sig_raw = [0u8; 64]
+    for i in 0..64u64 {
+        sig_raw[i] = sig_raw_v[i]
+    }
+    let si = "${parts[0]}.${parts[1]}"
+    let sib = std.bytes.of_str(si)
+    let digest = std.crypto.sha256(sib.view_of())
+    let der = raw_to_der(sig_raw)
+    let verified = try { tls.ecdsa_verify(.P256, pubkey, digest, der.view_of())? }
+    match verified {
+        .Ok(_) => ()
+        .Err(_) => assert false
+    }
+    // Un digest manipulado no verifica.
+    let bad_digest = std.crypto.sha256(b"otro mensaje")
+    let bad = try { tls.ecdsa_verify(.P256, pubkey, bad_digest, der.view_of())? }
+    assert bad.is_err()
+
+    // Cabecera Authorization completa.
+    let authz = vapid_authorization(as_priv, pub_b64, endpoint, "mailto:rehab@example.com", now) catch { _ => { assert false; return } }
+    assert authz == "vapid t=${jwt}, k=${pub_b64}"
+    assert origin_of(endpoint) == "https://fcm.googleapis.com"
+    assert origin_of("https://updates.push.services.mozilla.com:443/wpush/v2/xyz") == "https://updates.push.services.mozilla.com:443"
+    assert origin_of("sin-esquema") == "sin-esquema"
+}
+
+test "push: helpers base64url, DER y validación de claves" {
+    assert b64u(b"hola") == "aG9sYQ"
+    let decoded = b64u_decode("aG9sYQ") ?? []
+    assert std.text.from_utf8_lossy(decoded.view_of()) == "hola"
+    // Acepta relleno '=' y rechaza caracteres inválidos.
+    assert (b64u_decode("aG9sYQ==") ?? []).len() == 4u64
+    assert b64u_decode("***") is .None
+    let empty_v: Vec<u8> = b64u_decode("") ?? []
+    assert empty_v.is_empty()
+
+    let der = hex_vec("3006020101020105")
+    let raw = der_sig_to_raw(der.view_of()) ?? [0u8; 64]
+    assert raw[31] == 1u8 && raw[63] == 5u8 && raw[0] == 0u8
+    // Enteros con cero inicial (bit alto) y longitudes variables.
+    let der2 = hex_vec("30070202008002017f")
+    let raw2 = der_sig_to_raw(der2.view_of()) ?? [0u8; 64]
+    assert raw2[30] == 0u8 && raw2[31] == 0x80u8 && raw2[63] == 0x7fu8
+    assert der_sig_to_raw(b"no-es-der") is .None
+    assert der_sig_to_raw(hex_vec("3106020101020105").view_of()) is .None
+
+    let as_priv = hex32(V_AS_PRIV)
+    let pubkey = p256_public_of(as_priv)
+    assert decode_p256_point(b64u(pubkey)) is .Some { .. }
+    assert decode_p256_point("no-es-una-clave") is .None
+    // Punto con prefijo incorrecto (0x02 en vez de 0x04) se rechaza.
+    let bad_point = pubkey
+    bad_point[0] = 0x02u8
+    assert decode_p256_point(b64u(bad_point)) is .None
+    assert decode_private_key(b64u(as_priv)) is .Some { .. }
+    assert decode_private_key(b64u([0u8; 32])) is .None
+}
+
+test "push: reminder_fires_at respeta diario, intervalo y ventana" {
+    let daily = Reminder { id: 1, title: "Caminar", kind: .Exercise, enabled: true, exercise_slug: .Some("caminar"), daily_at_minute: .Some(600) }
+    assert reminder_fires_at(daily, 600u16)
+    assert !reminder_fires_at(daily, 599u16) && !reminder_fires_at(daily, 601u16)
+    let every20 = Reminder { id: 2, title: "Pausa", kind: .Pause, enabled: true, every_minutes: .Some(20), window_from: .Some(540), window_to: .Some(600) }
+    for m in 0u64..1440u64 {
+        let want = m >= 540u64 && m <= 600u64 && (m - 540u64) % 20u64 == 0u64
+        assert reminder_fires_at(every20, m.to_u16()) == want
+    }
+    let disabled = Reminder { id: 3, title: "Apagado", kind: .Pause, enabled: false, daily_at_minute: .Some(600) }
+    assert !reminder_fires_at(disabled, 600u16)
+    assert !reminder_fires_at(daily, 1440u16)
+    // Coincide con next_trigger: dispara exactamente cuando el siguiente disparo es "ahora".
+    for m in 0u64..1440u64 {
+        let now = m.to_u16()
+        assert reminder_fires_at(every20, now) == (next_trigger(every20, now) == .Some(now))
+        assert reminder_fires_at(daily, now) == (next_trigger(daily, now) == .Some(now))
+    }
+}
+
+test "push: persistencia, claves VAPID y endpoints /api/push/*" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        // Ajustes clave/valor.
+        assert get_setting("x")? == .None
+        set_setting("x", "1")?
+        assert get_setting("x")? == .Some("1")
+        set_setting("x", "2")?
+        assert get_setting("x")? == .Some("2")
+
+        // ensure_vapid_keys genera un par válido y estable.
+        let (priv1, pub1) = ensure_vapid_keys()?
+        let (priv2, pub2) = ensure_vapid_keys()?
+        assert priv1 == priv2 && pub1 == pub2 && !pub1.is_empty()
+        let .Some(priv_bytes) = decode_private_key(priv1) else { assert false; return }
+        let .Some(pub_bytes) = decode_p256_point(pub1) else { assert false; return }
+        assert std.enc.hex_str(p256_public_of(priv_bytes)) == std.enc.hex_str(pub_bytes)
+
+        // Configuración pública de push.
+        let cfg_reply = api_route("GET", "/api/push/config", "")
+        assert cfg_reply.status == 200u16
+        let cfg = std.json.decode<PushConfigDto>(cfg_reply.json)?
+        assert cfg.public_key == pub1 && cfg.subject == default_vapid_subject() && cfg.subscriptions == 0u64
+
+        // Suscripción válida (claves del vector).
+        let endpoint = "https://fcm.googleapis.com/fcm/send/abc123"
+        let ua_pub = hex65(V_UA_PUB)
+        let auth = hex16(V_AUTH)
+        let sub_body = std.json.encode(PushSubscribeReq { endpoint: endpoint.clone(), p256dh: b64u(ua_pub), auth: b64u(auth) })
+        let sub_reply = api_route("POST", "/api/push/subscribe", sub_body)
+        assert sub_reply.status == 200u16 && sub_reply.json == "{\"ok\":true}"
+        assert count_push_subscriptions()? == 1u64
+        let subs = list_push_subscriptions()?
+        assert subs.len() == 1u64 && subs[0].endpoint == endpoint && subs[0].enabled && subs[0].p256dh == b64u(ua_pub)
+        // Re-suscribir el mismo endpoint no duplica.
+        let sub_again = api_route("POST", "/api/push/subscribe", sub_body)
+        assert sub_again.status == 200u16 && count_push_subscriptions()? == 1u64
+        let cfg2 = std.json.decode<PushConfigDto>(api_route("GET", "/api/push/config", "").json)?
+        assert cfg2.subscriptions == 1u64
+
+        // Rechazos: endpoint no https, p256dh inválida, auth inválido, JSON roto.
+        let bad1 = std.json.encode(PushSubscribeReq { endpoint: "http://inseguro.example/x", p256dh: b64u(ua_pub), auth: b64u(auth) })
+        assert api_route("POST", "/api/push/subscribe", bad1).status == 400u16
+        let bad2 = std.json.encode(PushSubscribeReq { endpoint: endpoint.clone(), p256dh: "AAAA", auth: b64u(auth) })
+        assert api_route("POST", "/api/push/subscribe", bad2).status == 400u16
+        let bad3 = std.json.encode(PushSubscribeReq { endpoint: endpoint.clone(), p256dh: b64u(ua_pub), auth: "AAAA" })
+        assert api_route("POST", "/api/push/subscribe", bad3).status == 400u16
+        assert api_route("POST", "/api/push/subscribe", "{roto").status == 400u16
+
+        // Push de prueba: se encola para el planificador.
+        let test_reply = api_route("POST", "/api/push/test", "")
+        assert test_reply.status == 200u16 && test_reply.json == "{\"ok\":true}"
+        assert get_setting("push_test_pending")? == .Some("1")
+
+        // Baja.
+        let unsub_body = std.json.encode(PushUnsubscribeReq { endpoint: endpoint.clone() })
+        let unsub_reply = api_route("POST", "/api/push/unsubscribe", unsub_body)
+        assert unsub_reply.status == 200u16 && unsub_reply.json == "{\"ok\":true}"
+        assert count_push_subscriptions()? == 0u64
+        let unsub_again = api_route("POST", "/api/push/unsubscribe", unsub_body)
+        assert unsub_again.json == "{\"ok\":false}"
+        assert api_route("POST", "/api/push/test", "").status == 400u16
+    }
+}
+
+test "push: due_reminders filtra por minuto y por claves ya disparadas" {
+    let daily = Reminder { id: 1, title: "Caminar", kind: .Exercise, enabled: true, exercise_slug: .Some("caminar"), daily_at_minute: .Some(600) }
+    let every = Reminder { id: 2, title: "Pausa", kind: .Pause, enabled: true, every_minutes: .Some(20), window_from: .Some(540), window_to: .Some(600) }
+    let disabled = Reminder { id: 3, title: "Apagado", kind: .Pause, enabled: false, daily_at_minute: .Some(600) }
+    let rs: Vec<Reminder> = [daily, every, disabled]
+
+    let at600 = due_reminders(rs.view_of(), 600u16, "")
+    assert at600.len() == 2u64 && at600[0].id == 1i64 && at600[1].id == 2i64
+    // Con 1:600 ya disparado solo queda la pausa.
+    let rest = due_reminders(rs.view_of(), 600u16, "1:600")
+    assert rest.len() == 1u64 && rest[0].id == 2i64
+    // Con ambos disparados no queda nada.
+    assert due_reminders(rs.view_of(), 600u16, "1:600,2:600").is_empty()
+    // A las 09:40 (580) solo dispara la pausa.
+    let at580 = due_reminders(rs.view_of(), 580u16, "")
+    assert at580.len() == 1u64 && at580[0].id == 2i64
+    // A las 10:01 (601) no dispara nada.
+    assert due_reminders(rs.view_of(), 601u16, "").is_empty()
+    // Un token parecido no cuenta como disparado.
+    let similar = due_reminders(rs.view_of(), 600u16, "11:600,2:6000")
+    assert similar.len() == 2u64
+}

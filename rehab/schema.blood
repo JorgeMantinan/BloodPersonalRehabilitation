@@ -63,10 +63,28 @@ CREATE TABLE reminders (
 )
 """
 
+/// Fase 3: ajustes clave/valor (claves VAPID, estado del planificador) y
+/// suscripciones Web Push del navegador.
+pub const SCHEMA_V2: str = """
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
+)
+"""
+
 /// Migraciones en orden estricto de versión.
 priv fn migrations() -> Vec<sql.Migration> {
-    let m = Vec.with_capacity<sql.Migration>(1)
+    let m = Vec.with_capacity<sql.Migration>(2)
     m.push(sql.Migration { version: 1, name: "nucleo_inicial", up: SCHEMA_V1 })
+    m.push(sql.Migration { version: 2, name: "web_push", up: SCHEMA_V2 })
     m
 }
 

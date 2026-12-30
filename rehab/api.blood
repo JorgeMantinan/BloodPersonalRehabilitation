@@ -100,6 +100,8 @@ pub struct ProgressDto {
 pub struct OverviewDto {
     pub today: str
     pub now: i64
+    /// Minuto local del día (0..=1439) según el reloj y huso del servidor.
+    pub local_minute: u16
     pub session: Option<SessionDto>
     pub exercises: Vec<ExerciseDto>
     pub records: Vec<SetRecordDto>
@@ -292,6 +294,7 @@ pub fn overview() -> OverviewDto needs { sql.Db, std.sys.Clock } fails { sql.Err
     let zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0i64
     let local_now = now + zone
     let today = day_of(local_now)
+    let local_minute = minute_of_day_local(now, zone)
     let session = find_session_by_day(today)?
     let records: Vec<SetRecord> = match session {
         .Some(s) => list_set_records(s.id)?
@@ -339,6 +342,7 @@ pub fn overview() -> OverviewDto needs { sql.Db, std.sys.Clock } fails { sql.Err
     OverviewDto {
         today,
         now,
+        local_minute,
         session: session_dto_opt,
         exercises,
         records: rec_dtos,
@@ -582,10 +586,88 @@ priv fn api_overview() -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.
     .Ok(ov)
 }
 
+// --- Web Push (Fase 3): configuración VAPID y suscripciones del navegador ---
+
+@derive(std.Json, Copy, Eq, Show)
+priv struct OkDto {
+    ok: bool
+}
+
+priv fn ok_reply(move json: str) -> ApiReply {
+    ApiReply { status: 200u16, json }
+}
+
+priv fn err_reply(status: u16, message: str) -> ApiReply {
+    ApiReply { status, json: error_json(message) }
+}
+
+priv fn api_push_config() -> ApiReply needs { sql.Db } {
+    let pub_r = try { get_setting("vapid_public")? }
+    let pub_b64 = match pub_r { .Ok(v) => v ?? "", .Err(_) => "" }
+    let sub_r = try { get_setting("vapid_subject")? }
+    let subject = match sub_r { .Ok(v) => v ?? default_vapid_subject(), .Err(_) => default_vapid_subject() }
+    let cnt_r = try { count_push_subscriptions()? }
+    let count = match cnt_r { .Ok(n) => n, .Err(_) => 0u64 }
+    let dto = PushConfigDto { public_key: pub_b64, subject, subscriptions: count }
+    ok_reply(std.json.encode(dto))
+}
+
+priv fn api_push_subscribe(body: str) -> ApiReply needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<PushSubscribeReq>(body)? }) else { return err_reply(400u16, "JSON inválido") }
+    if !req.endpoint.starts_with("https://") || req.endpoint.len() > 1024u64 {
+        return err_reply(400u16, "endpoint push inválido (debe ser https)")
+    }
+    if decode_p256_point(req.p256dh) is .None {
+        return err_reply(400u16, "clave p256dh inválida")
+    }
+    if decode_auth_secret(req.auth) is .None {
+        return err_reply(400u16, "secreto auth inválido")
+    }
+    let now = now_seconds()
+    let saved = try { save_push_subscription(req.endpoint, req.p256dh, req.auth, now)? }
+    match saved {
+        .Ok(_) => ()
+        .Err(_) => return err_reply(500u16, "error de base de datos")
+    }
+    ok_reply(std.json.encode(OkDto { ok: true }))
+}
+
+priv fn api_push_unsubscribe(body: str) -> ApiReply needs { sql.Db } {
+    let .Ok(req) = (try { std.json.decode<PushUnsubscribeReq>(body)? }) else { return err_reply(400u16, "JSON inválido") }
+    let res = try { delete_push_subscription(req.endpoint)? }
+    let removed = match res { .Ok(v) => v, .Err(_) => return err_reply(500u16, "error de base de datos") }
+    ok_reply(std.json.encode(OkDto { ok: removed }))
+}
+
+priv fn api_push_test() -> ApiReply needs { sql.Db } {
+    let cnt_r = try { count_push_subscriptions()? }
+    let count = match cnt_r { .Ok(n) => n, .Err(_) => return err_reply(500u16, "error de base de datos") }
+    if count == 0u64 {
+        return err_reply(400u16, "no hay suscripciones push: activa las notificaciones en el móvil (requiere HTTPS)")
+    }
+    let saved = try { set_setting("push_test_pending", "1")? }
+    match saved {
+        .Ok(_) => ()
+        .Err(_) => return err_reply(500u16, "error de base de datos")
+    }
+    ok_reply(std.json.encode(OkDto { ok: true }))
+}
 /// Atiende una ruta /api/*. Devuelve estado HTTP y cuerpo JSON.
 pub fn api_route(method: str, path: str, body: str) -> ApiReply needs { sql.Db, std.sys.Clock } {
     if method == "GET" && path == "/api/health" {
         return ApiReply { status: 200u16, json: "{\"ok\":true}" }
+    }
+    if method == "GET" && path == "/api/push/config" {
+        return api_push_config()
+    }
+    if method == "POST" && path == "/api/push/subscribe" {
+        return api_push_subscribe(body)
+    }
+    if method == "POST" && path == "/api/push/unsubscribe" {
+        return api_push_unsubscribe(body)
+    }
+    if method == "POST" && path == "/api/push/test" {
+        return api_push_test()
     }
     let result: Result<OverviewDto, ApiError> = if method == "GET" && path == "/api/overview" {
         api_overview()

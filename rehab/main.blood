@@ -17,10 +17,11 @@ priv struct Options {
     db: str
     seed: str
     do_seed: bool
+    vapid_subject: str
 }
 
 priv fn usage() -> str {
-    "rehab — servidor local de rehabilitación\n\nuso: rehab [opciones]\n  --port N     puerto TCP (por defecto 8090)\n  --host IP    dirección de escucha (por defecto 0.0.0.0, toda la LAN)\n  --dist DIR   sitio estático construido (por defecto site/dist)\n  --db RUTA    base SQLite (por defecto data/rehab.db)\n  --seed RUTA  catálogo JSON personal (por defecto data/catalogo_inicial.json)\n  --no-seed    no importar la semilla\n  --help       esta ayuda\n"
+    "rehab — servidor local de rehabilitación\n\nuso: rehab [opciones]\n  --port N     puerto TCP (por defecto 8090)\n  --host IP    dirección de escucha (por defecto 0.0.0.0, toda la LAN)\n  --dist DIR   sitio estático construido (por defecto site/dist)\n  --db RUTA    base SQLite (por defecto data/rehab.db)\n  --seed RUTA  catálogo JSON personal (por defecto data/catalogo_inicial.json)\n  --no-seed    no importar la semilla\n  --vapid-subject VALOR  contacto VAPID (mailto:... o https://...)\n  --help       esta ayuda\n"
 }
 
 priv fn parse_options(args: Vec<str>) -> Options {
@@ -31,6 +32,7 @@ priv fn parse_options(args: Vec<str>) -> Options {
         db: DEFAULT_DB.clone(),
         seed: DEFAULT_SEED.clone(),
         do_seed: true,
+        vapid_subject: default_vapid_subject(),
     }
     let i = 0
     while i < args.len() {
@@ -54,6 +56,9 @@ priv fn parse_options(args: Vec<str>) -> Options {
         } else if a == "--no-seed" {
             opts.do_seed = false
             i += 1u64
+        } else if a == "--vapid-subject" && i + 1u64 < args.len() {
+            opts.vapid_subject = args[i + 1u64].clone()
+            i += 2u64
         } else {
             i += 1u64
         }
@@ -90,7 +95,7 @@ priv fn seed_file(path: str) -> u64 needs { sql.Db, std.sys.Fs, std.sys.Stdio } 
     }
 }
 
-pub fn main() fails { std.sys.IoError, sql.Error } {
+pub fn main() fails { std.sys.IoError, sql.Error, PushError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         let show_help = false
@@ -134,7 +139,14 @@ pub fn main() fails { std.sys.IoError, sql.Error } {
                     std.sys.Stdio.write_out("  LAN:   http://$text:${opts.port}/   (ábrelo en el móvil)\n")?
                 }
             }
-            serve(opts.dist, opts.host, opts.port)?
+            let (_, vapid_public) = ensure_vapid_keys()?
+            set_setting("vapid_subject", opts.vapid_subject)?
+            let subs = count_push_subscriptions()?
+            std.sys.Stdio.write_out("  push:  VAPID ${vapid_public} · suscripciones: ${subs}\n")?
+            if subs == 0u64 {
+                std.sys.Stdio.write_out("         (Web Push en el móvil necesita HTTPS + activar notificaciones en Avisos)\n")?
+            }
+            serve(opts.dist, opts.host, opts.port, opts.vapid_subject)?
         }
     }
 }

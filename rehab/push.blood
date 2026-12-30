@@ -1,0 +1,604 @@
+﻿namespace rehab
+
+// Web Push en Blood puro (Fase 3):
+//   · VAPID (RFC 8292): JWT ES256 firmado con P-256 (ECDSA + RFC 6979) de `pkg/tls`.
+//   · Cifrado aes128gcm (RFC 8291 / RFC 8188): ECDH P-256 + HKDF-SHA256 + AES-128-GCM.
+//   · El POST HTTPS saliente lo hace `curl` del sistema (TLS del SO; la cripto de
+//     Blood es experimental y no auditada, ver README).
+// Claves VAPID y suscripciones viven en SQLite (`settings`, `push_subscriptions`).
+
+@derive(Eq, Show)
+pub enum PushError {
+    BadSubscription { reason: str }
+    Crypto { reason: str }
+    Network { reason: str }
+}
+
+// --- Base64url (sin relleno) ---
+
+pub fn b64u(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+pub fn b64u_decode(text: str) -> Option<Vec<u8>> {
+    let raw = std.bytes.of_str(text.trim())
+    let decoded = std.enc.base64_decode_vec_with(raw, .Url, .Lenient) catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(move decoded)
+}
+
+// --- Claves P-256 ---
+
+pub fn p256_public_of(d: [u8; 32]) -> [u8; 65] {
+    let out = [0u8; 65]
+    tls.p256_public_into(d, mut out)
+    out
+}
+
+pub fn decode_p256_point(text: str) -> Option<[u8; 65]> {
+    let .Some(bytes) = b64u_decode(text) else { return .None }
+    if bytes.len() != 65u64 || bytes[0] != 0x04u8 {
+        return .None
+    }
+    if !tls.ec_point_valid(.P256, bytes.view_of()) {
+        return .None
+    }
+    let out = [0u8; 65]
+    for i in 0..65u64 {
+        out[i] = bytes[i]
+    }
+    .Some(out)
+}
+
+pub fn decode_auth_secret(text: str) -> Option<[u8; 16]> {
+    let .Some(bytes) = b64u_decode(text) else { return .None }
+    if bytes.len() != 16u64 {
+        return .None
+    }
+    let out = [0u8; 16]
+    for i in 0..16u64 {
+        out[i] = bytes[i]
+    }
+    .Some(out)
+}
+
+pub fn decode_private_key(text: str) -> Option<[u8; 32]> {
+    let .Some(bytes) = b64u_decode(text) else { return .None }
+    if bytes.len() != 32u64 {
+        return .None
+    }
+    let out = [0u8; 32]
+    for i in 0..32u64 {
+        out[i] = bytes[i]
+    }
+    if !tls.p256_scalar_valid(out) {
+        return .None
+    }
+    .Some(out)
+}
+
+pub fn random_bytes(n: u64) -> Result<Vec<u8>, PushError> needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(n) catch {
+        std.os.Errno { .. } => return .Err(PushError.Crypto { reason: "sin entropía del sistema" }),
+    }
+    .Ok(bytes)
+}
+
+/// Escalar P-256 aleatorio válido (1 <= d < n).
+pub fn generate_p256_private() -> Result<[u8; 32], PushError> needs { std.sys.Random } {
+    let attempts = 0u64
+    while attempts < 32u64 {
+        attempts += 1u64
+        let bytes = match random_bytes(32u64) {
+            .Ok(b) => b,
+            .Err(e) => return .Err(e),
+        }
+        let key = [0u8; 32]
+        for i in 0..32u64 {
+            key[i] = bytes[i]
+        }
+        if tls.p256_scalar_valid(key) {
+            return .Ok(key)
+        }
+    }
+    .Err(PushError.Crypto { reason: "no se obtuvo un escalar P-256 válido" })
+}
+
+// --- Firma DER -> r||s (JWS ES256) ---
+
+pub fn der_sig_to_raw(der: [u8]) -> Option<[u8; 64]> {
+    let n = der.len()
+    if n < 8u64 || der[0] != 0x30u8 {
+        return .None
+    }
+    let idx = 2u64
+    if (der[1] & 0x80u8) != 0u8 {
+        let lb = (der[1] & 0x7fu8).to_u64()
+        if lb != 1u64 || n < 3u64 {
+            return .None
+        }
+        idx = 3u64
+    }
+    if idx + 2u64 > n || der[idx] != 0x02u8 {
+        return .None
+    }
+    let rlen = der[idx + 1u64].to_u64()
+    let rstart = idx + 2u64
+    if rstart + rlen > n || rlen == 0u64 {
+        return .None
+    }
+    let ridx = rstart
+    while ridx + 1u64 < rstart + rlen && der[ridx] == 0u8 {
+        ridx += 1u64
+    }
+    let rused = rstart + rlen - ridx
+    if rused > 32u64 {
+        return .None
+    }
+    let sidx = rstart + rlen
+    if sidx + 2u64 > n || der[sidx] != 0x02u8 {
+        return .None
+    }
+    let slen = der[sidx + 1u64].to_u64()
+    let sstart = sidx + 2u64
+    if sstart + slen > n || slen == 0u64 {
+        return .None
+    }
+    let ss = sstart
+    while ss + 1u64 < sstart + slen && der[ss] == 0u8 {
+        ss += 1u64
+    }
+    let sused = sstart + slen - ss
+    if sused > 32u64 {
+        return .None
+    }
+    let out = [0u8; 64]
+    let roff = 32u64 - rused
+    for i in 0..rused {
+        out[roff + i] = der[ridx + i]
+    }
+    let soff = 64u64 - sused
+    for i in 0..sused {
+        out[soff + i] = der[ss + i]
+    }
+    .Some(out)
+}
+
+// --- VAPID (RFC 8292) ---
+
+/// Origen `scheme://host[:port]` de una URL (el `aud` del JWT VAPID).
+pub fn origin_of(url: str) -> str {
+    let scheme_end: i64 = -1i64
+    for i in 0..url.len() {
+        if url.byte(i) == ':' && i + 2u64 < url.len() && url.byte(i + 1u64) == '/' && url.byte(i + 2u64) == '/' {
+            scheme_end = i.to_i64()
+            break
+        }
+    }
+    if scheme_end < 0i64 {
+        return url.clone()
+    }
+    let host_start = scheme_end.to_u64() + 3u64
+    for j in host_start..url.len() {
+        let b = url.byte(j)
+        if b == '/' || b == '?' || b == '#' {
+            return url[0..j].clone()
+        }
+    }
+    url.clone()
+}
+
+@derive(std.Json)
+priv struct VapidClaims {
+    aud: str
+    exp: i64
+    sub: str
+}
+
+/// JWT ES256 para VAPID (`typ=JWT`, `alg=ES256`, `aud`, `exp=now+12h`, `sub`).
+pub fn vapid_jwt(vapid_private: [u8; 32], endpoint: str, subject: str, now_secs: i64) -> Result<str, PushError> {
+    if !tls.p256_scalar_valid(vapid_private) {
+        return .Err(PushError.Crypto { reason: "clave VAPID inválida" })
+    }
+    let aud = origin_of(endpoint)
+    let claims = std.json.encode(VapidClaims { aud, exp: now_secs + 12i64 * 3_600i64, sub: subject.clone() })
+    let header = "{\"typ\":\"JWT\",\"alg\":\"ES256\"}"
+    let hb = std.bytes.of_str(header)
+    let cb = std.bytes.of_str(claims)
+    let signing_input = "${b64u(hb.view_of())}.${b64u(cb.view_of())}"
+    let sib = std.bytes.of_str(signing_input)
+    let digest = std.crypto.sha256(sib.view_of())
+    let der = tls.ecdsa_p256_sign(vapid_private, digest)
+    let .Some(raw) = der_sig_to_raw(der.view_of()) else {
+        return .Err(PushError.Crypto { reason: "firma ECDSA inválida" })
+    }
+    let sig = b64u(raw)
+    .Ok("${signing_input}.${sig}")
+}
+
+/// Cabecera `Authorization: vapid t=<jwt>, k=<clave pública base64url>`.
+pub fn vapid_authorization(vapid_private: [u8; 32], vapid_public_b64: str, endpoint: str, subject: str, now_secs: i64) -> Result<str, PushError> {
+    let jwt = vapid_jwt(vapid_private, endpoint, subject, now_secs)?
+    .Ok("vapid t=${jwt}, k=${vapid_public_b64}")
+}
+
+// --- Cifrado de payload (RFC 8291, content-coding aes128gcm) ---
+
+/// Cifra `plaintext` para la suscripción (clave pública `ua_public` y secreto
+/// `auth_secret`). Devuelve el cuerpo aes128gcm: salt(16) || rs(4) || idlen(1)
+/// || clave efímera(65) || ciphertext || tag(16).
+pub fn encrypt_push(ua_public: [u8; 65], auth_secret: [u8; 16], plaintext: [u8], ephemeral_private: [u8; 32], salt: [u8; 16]) -> Result<Vec<u8>, PushError> {
+    if !tls.p256_scalar_valid(ephemeral_private) {
+        return .Err(PushError.Crypto { reason: "clave efímera inválida" })
+    }
+    let ephemeral_public = p256_public_of(ephemeral_private)
+    let secret = tls.p256_shared(ephemeral_private, ua_public) catch {
+        tls.BadKeyShare { .. } => return .Err(PushError.BadSubscription { reason: "clave p256dh inválida" }),
+    }
+    let ecdh = tls.Secret32.expose(secret)
+    tls.Secret32.wipe(move secret)
+
+    // key_info = "WebPush: info\0" || ua_public || as_public
+    let info = std.bytes.Bytes.with_capacity(160u64)
+    info.push_str("WebPush: info")
+    info.push_byte(0u8)
+    info.push_bytes(ua_public)
+    info.push_bytes(ephemeral_public)
+
+    let prk = std.crypto.hkdf_sha256_extract(auth_secret, ecdh)
+    let ikm_v = std.crypto.hkdf_sha256_expand(prk, info.view_of(), 32u64) catch {
+        _ => return .Err(PushError.Crypto { reason: "HKDF IKM" }),
+    }
+    let prk_key = std.crypto.hkdf_sha256_extract(salt, ikm_v.view_of())
+    let cek_v = std.crypto.hkdf_sha256_expand(prk_key, b"Content-Encoding: aes128gcm\x00", 16u64) catch {
+        _ => return .Err(PushError.Crypto { reason: "HKDF CEK" }),
+    }
+    let prk_nonce = std.crypto.hkdf_sha256_extract(salt, ikm_v.view_of())
+    let nonce_v = std.crypto.hkdf_sha256_expand(prk_nonce, b"Content-Encoding: nonce\x00", 12u64) catch {
+        _ => return .Err(PushError.Crypto { reason: "HKDF nonce" }),
+    }
+
+    // Registro único con delimitador de último mensaje (0x02).
+    let padded = std.bytes.Bytes.with_capacity(plaintext.len() + 1u64)
+    padded.push_bytes(plaintext)
+    padded.push_byte(2u8)
+
+    let out = std.bytes.Bytes.with_capacity(plaintext.len() + 128u64)
+    out.push_bytes(salt)
+    out.push_u32_be(4096u32)
+    out.push_byte(65u8)
+    out.push_bytes(ephemeral_public)
+    std.crypto.aes_gcm_seal(cek_v.view_of(), nonce_v.view_of(), b"", padded.view_of(), mut out) catch {
+        _ => return .Err(PushError.Crypto { reason: "AES-GCM" }),
+    }
+    .Ok(std.bytes.Bytes.into_vec(move out))
+}
+
+// --- Envío HTTPS con curl del sistema ---
+
+/// POST HTTPS al endpoint push con las cabeceras Web Push. Devuelve el código
+/// HTTP (201/202 suelen ser éxito; 404/410 suscripción caducada).
+pub fn send_push_request(endpoint: str, authorization: str, body: [u8]) -> Result<u16, PushError> needs { std.sys.Process, std.sys.Fs } {
+    std.sys.Fs.make_dir_all("data") catch {
+        std.sys.IoError { .. } => return .Err(PushError.Network { reason: "no se pudo crear data/" }),
+    }
+    let body_path = "data/push-body.bin"
+    let resp_path = "data/push-resp.txt"
+    let body_buf = std.bytes.Bytes.new()
+    body_buf.push_bytes(body)
+    std.sys.Fs.write(body_path, std.bytes.Bytes.into_vec(move body_buf)) catch {
+        std.sys.IoError { .. } => return .Err(PushError.Network { reason: "no se pudo escribir el cuerpo" }),
+    }
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("-m")
+    cmd.args.push("15")
+    cmd.args.push("-o")
+    cmd.args.push(resp_path.clone())
+    cmd.args.push("-w")
+    cmd.args.push("%{http_code}")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("TTL: 86400")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Encoding: aes128gcm")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Type: application/octet-stream")
+    cmd.args.push("-H")
+    cmd.args.push("Urgency: high")
+    cmd.args.push("-H")
+    cmd.args.push("Authorization: ${authorization}")
+    cmd.args.push("--data-binary")
+    cmd.args.push("@${body_path}")
+    cmd.args.push(endpoint.clone())
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return .Err(PushError.Network { reason: "no se pudo ejecutar curl" }),
+    }
+    let ok_exit = match out.status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+    std.sys.Fs.remove(resp_path) ?? ()
+    std.sys.Fs.remove(body_path) ?? ()
+    if !ok_exit {
+        return .Err(PushError.Network { reason: "curl falló: ${out.stderr.trim()}" })
+    }
+    let code = std.num.parse_u64(out.stdout.trim()) ?? 0u64
+    if code == 0u64 || code > 999u64 {
+        return .Err(PushError.Network { reason: "respuesta HTTP inválida de curl" })
+    }
+    .Ok(code.to_u16())
+}
+
+/// Claves de una suscripción del navegador.
+@derive(Eq, Show)
+pub struct PushTarget {
+    pub endpoint: str
+    pub p256dh: str
+    pub auth: str
+}
+
+/// Material VAPID para firmar las peticiones push.
+@derive(Eq, Show)
+pub struct VapidAuth {
+    pub private_key: [u8; 32]
+    pub public_b64: str
+    pub subject: str
+}
+
+/// Flujo completo para una suscripción: valida claves, cifra y envía.
+pub fn send_web_push(target: PushTarget, vapid: VapidAuth, payload: str, now_secs: i64, ephemeral_private: [u8; 32], salt: [u8; 16]) -> Result<u16, PushError> needs { std.sys.Process, std.sys.Fs } {
+    let .Some(ua_public) = decode_p256_point(target.p256dh) else {
+        return .Err(PushError.BadSubscription { reason: "p256dh inválido" })
+    }
+    let .Some(auth_secret) = decode_auth_secret(target.auth) else {
+        return .Err(PushError.BadSubscription { reason: "auth inválido" })
+    }
+    let payload_bytes = std.bytes.of_str(payload)
+    let body = encrypt_push(ua_public, auth_secret, payload_bytes.view_of(), ephemeral_private, salt)?
+    let authz = vapid_authorization(vapid.private_key, vapid.public_b64, target.endpoint, vapid.subject, now_secs)?
+    send_push_request(target.endpoint, authz, body.view_of())
+}
+// --- Persistencia: ajustes y suscripciones ---
+
+@derive(Eq, Show, sql.Row)
+pub struct PushSubRow {
+    pub id: i64
+    pub endpoint: str
+    pub p256dh: str
+    pub auth: str
+    pub created_at: i64
+    pub enabled: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PushSubscribeReq {
+    pub endpoint: str
+    pub p256dh: str
+    pub auth: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PushUnsubscribeReq {
+    pub endpoint: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PushConfigDto {
+    pub public_key: str
+    pub subject: str
+    pub subscriptions: u64
+}
+
+pub fn get_setting(key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT value FROM settings WHERE key = $key".scalar_opt<str>()?
+}
+
+pub fn set_setting(key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    sql"""
+        INSERT INTO settings (key, value) VALUES ($key, $value)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    """.exec()?
+    ()
+}
+
+pub fn save_push_subscription(endpoint: str, p256dh: str, auth: str, created_at: i64) needs { sql.Db } fails { sql.Error } {
+    sql"""
+        INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at, enabled)
+        VALUES ($endpoint, $p256dh, $auth, $created_at, 1)
+        ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, enabled = 1
+    """.exec()?
+    ()
+}
+
+pub fn list_push_subscriptions() -> Vec<PushSubRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, endpoint, p256dh, auth, created_at, enabled FROM push_subscriptions WHERE enabled = 1 ORDER BY id".query_as<PushSubRow>()?
+}
+
+pub fn delete_push_subscription(endpoint: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM push_subscriptions WHERE endpoint = $endpoint".exec()? > 0
+}
+
+pub fn count_push_subscriptions() -> u64 needs { sql.Db } fails { sql.Error } {
+    (sql"SELECT count(*) FROM push_subscriptions WHERE enabled = 1".scalar<i64>()?).to_u64()
+}
+
+/// Garantiza que hay claves VAPID en `settings` y devuelve (privada_b64url, pública_b64url).
+pub fn ensure_vapid_keys() -> (str, str) needs { sql.Db, std.sys.Random } fails { sql.Error, PushError } {
+    let existing_priv = get_setting("vapid_private")?
+    let existing_pub = get_setting("vapid_public")?
+    if existing_priv is .Some(_) && existing_pub is .Some(_) {
+        return (existing_priv ?? "", existing_pub ?? "")
+    }
+    let priv_key = generate_p256_private()?
+    let pubkey = p256_public_of(priv_key)
+    let priv_b64 = b64u(priv_key)
+    let pub_b64 = b64u(pubkey)
+    set_setting("vapid_private", priv_b64)?
+    set_setting("vapid_public", pub_b64)?
+    (priv_b64, pub_b64)
+}
+
+pub fn default_vapid_subject() -> str {
+    "mailto:rehab@localhost"
+}
+
+// --- Planificador: avisos que tocan en este minuto ---
+
+/// ¿Dispara el aviso `r` en el minuto local `minute` (0..=1439)?
+pub fn reminder_fires_at(r: Reminder, minute: u16) -> bool {
+    if !r.enabled || minute >= 1440u16 {
+        return false
+    }
+    match r.daily_at_minute {
+        .Some(at) => at == minute
+        .None => {
+            let .Some(every) = r.every_minutes else { return false }
+            let .Some(from) = r.window_from else { return false }
+            let .Some(to) = r.window_to else { return false }
+            if every == 0u16 || from >= to || minute < from || minute > to {
+                return false
+            }
+            (minute - from).to_u64() % every.to_u64() == 0u64
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct PushPayload {
+    title: str
+    body: str
+    tag: str
+}
+
+priv fn push_payload(title: str, tag: str) -> str {
+    std.json.encode(PushPayload { title: title.clone(), body: "Es la hora de tu aviso: ${title}", tag: tag.clone() })
+}
+
+priv fn token_in_list(list: str, token: str) -> bool {
+    if list.is_empty() {
+        return false
+    }
+    for part in list.split(",") {
+        if part == token {
+            return true
+        }
+    }
+    false
+}
+
+/// Avisos que disparan en `minute` (hora local) y aún no están en `fired_list`
+/// (lista separada por comas de claves "id:minuto").
+pub fn due_reminders(rs: [Reminder], minute: u16, fired_list: str) -> Vec<Reminder> {
+    let out = Vec.new<Reminder>()
+    for r in rs {
+        if reminder_fires_at(r, minute) {
+            let key = "${r.id}:${minute}"
+            if !token_in_list(fired_list, key) {
+                out.push(r.clone())
+            }
+        }
+    }
+    out
+}
+/// Envía los avisos que disparan en el minuto actual y, si está pendiente, un
+/// push de prueba. Devuelve cuántos pushes se entregaron (HTTP 2xx).
+/// Envía los avisos que disparan en el minuto actual y, si está pendiente, un
+/// push de prueba. Devuelve cuántos pushes se entregaron (HTTP 2xx).
+/// Se llama desde el bucle del servidor cada pocos segundos.
+pub fn push_tick(now_secs: i64, tz_offset: i64, subject: str) -> u64 needs { sql.Db, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let subs_r = try { list_push_subscriptions()? }
+    let .Ok(subs) = subs_r else { return 0u64 }
+    if subs.is_empty() {
+        return 0u64
+    }
+    let priv_r = try { get_setting("vapid_private")? }
+    let priv_b64 = match priv_r { .Ok(v) => v ?? "", .Err(_) => "" }
+    let pub_r = try { get_setting("vapid_public")? }
+    let pub_b64 = match pub_r { .Ok(v) => v ?? "", .Err(_) => "" }
+    let .Some(vapid_private) = decode_private_key(priv_b64) else { return 0u64 }
+
+    let local_now = now_secs + tz_offset
+    let today = day_of(local_now)
+    let minute = minute_of_day_local(now_secs, tz_offset)
+    let sent = 0u64
+
+    // Tests manuales pedidos desde /api/push/test.
+    let pending_r = try { get_setting("push_test_pending")? }
+    let pending = match pending_r { .Ok(v) => v ?? "", .Err(_) => "" }
+    if pending == "1" {
+        let cleared = try { set_setting("push_test_pending", "0")? }
+        let _ = cleared
+        let payload = push_payload("Prueba de notificación", "rehab-test")
+        sent += deliver_to_all(subs.view_of(), payload, vapid_private, pub_b64, subject, now_secs)
+    }
+
+    let rem_r = try { list_reminders()? }
+    let reminders = match rem_r { .Ok(v) => v, .Err(_) => return sent }
+    let stored_r = try { get_setting("push_fired")? }
+    let stored = match stored_r { .Ok(v) => v ?? "", .Err(_) => "" }
+    let bar = stored.find("|") ?? stored.len()
+    let stored_day = stored[0..bar].clone()
+    let stored_list = if bar < stored.len() { stored[bar + 1u64..].clone() } else { "" }
+    let fired_list = if stored_day == today { stored_list } else { "" }
+    let fired_new = fired_list.clone()
+    let any_new = false
+    let due = due_reminders(reminders.view_of(), minute, fired_new)
+    for r in due {
+        any_new = true
+        let key = "${r.id}:${minute}"
+        if fired_new.is_empty() {
+            fired_new.push(key)
+        } else {
+            fired_new.push(",")
+            fired_new.push(key)
+        }
+        let payload = push_payload(r.title, "rehab-${r.id}-${minute}")
+        sent += deliver_to_all(subs.view_of(), payload, vapid_private, pub_b64, subject, now_secs)
+    }
+    if any_new {
+        let saved = try { set_setting("push_fired", "${today}|${fired_new}")? }
+        let _ = saved
+    }
+    sent
+}
+
+priv fn deliver_to_all(subs: [PushSubRow], payload: str, vapid_private: [u8; 32], vapid_public_b64: str, subject: str, now_secs: i64) -> u64 needs { std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio, sql.Db } {
+    let delivered: u64 = 0u64
+    for i in 0..subs.len() {
+        let sub = subs[i]
+        let ephemeral = match generate_p256_private() {
+            .Ok(k) => k,
+            .Err(_) => continue,
+        }
+        let .Ok(salt_bytes) = random_bytes(16u64) else { continue }
+        let salt = [0u8; 16]
+        for j in 0..16u64 {
+            salt[j] = salt_bytes[j]
+        }
+        let target = PushTarget { endpoint: sub.endpoint.clone(), p256dh: sub.p256dh.clone(), auth: sub.auth.clone() }
+        let vapid = VapidAuth { private_key: vapid_private, public_b64: vapid_public_b64.clone(), subject: subject.clone() }
+        let res = send_web_push(target, vapid, payload, now_secs, ephemeral, salt)
+        match res {
+            .Ok(code) => {
+                if code >= 200u16 && code < 300u16 {
+                    delivered += 1u64
+                } else if code == 404u16 || code == 410u16 {
+                    let cleaned = try { delete_push_subscription(sub.endpoint)? }
+                    match cleaned {
+                        .Ok(_) => std.sys.Stdio.eprintln("rehab: suscripción push caducada (HTTP ${code}); eliminada"),
+                        .Err(_) => std.sys.Stdio.eprintln("rehab: suscripción push caducada y no se pudo borrar de la BD"),
+                    }
+                } else {
+                    std.sys.Stdio.eprintln("rehab: push rechazado con HTTP ${code}")
+                }
+            }
+            .Err(_) => {
+                std.sys.Stdio.eprintln("rehab: fallo enviando push (revisa curl/red)")
+            }
+        }
+    }
+    delivered
+}
