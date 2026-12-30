@@ -272,7 +272,7 @@ test "ui: draw renderiza las cinco pantallas sin romperse" {
     let html2 = v2.render_html(.Static)
     assert html2.contains("Empezar sesión de hoy") && html2.contains("Próximos avisos") && html2.contains("9:00")
 
-    let tabs: Vec<Tab> = [.Exercises, .Record, .Progress, .Reminders, .Ask]
+    let tabs: Vec<Tab> = [.Exercises, .Record, .Progress, .Reminders, .Ask, .Bugs]
     for t in tabs {
         let st = State { tab: t, ..load_state(OVERVIEW_WITH_SESSION).clone() }
         let tv = web.View.new<Msg>()
@@ -291,6 +291,12 @@ test "ui: draw renderiza las cinco pantallas sin romperse" {
         if t == .Reminders {
             assert th.contains("Nuevo aviso") && th.contains("Crear aviso") && th.contains("Tus avisos")
             assert th.contains("Push en el móvil") && th.contains("Activar push en este dispositivo") && th.contains("data-rehab-push-status")
+        }
+        if t == .Ask {
+            assert th.contains("Preguntar a tus documentos") && th.contains("Tu pregunta")
+        }
+        if t == .Bugs {
+            assert th.contains("Cazador de bugs de Blood") && th.contains("Cargando candidatos")
         }
     }
 }
@@ -434,4 +440,63 @@ test "ui: flujo de pregunta RAG (Preguntar) con petición simulada" {
     let _ = on(mut s, .SubmitAsk, web.Event.empty(), mut cmds)
     let _ = notify(mut s, web.HostEvent.FetchErr(s.req_id, "timeout"), mut cmds)
     assert !s.busy && s.pending == .None && s.ask_error.contains("timeout")
+}
+
+test "ui: tracker de bugs (cargar, alta, estado, enlace y borrar)" {
+    let s = load_state(OVERVIEW_WITH_SESSION)
+    let cmds = web.Cmds.new<Msg>()
+    // Abrir la pestaña Bugs pide los candidatos.
+    let _ = on(mut s, .Go(.Bugs), web.Event.empty(), mut cmds)
+    assert s.tab == .Bugs && s.busy && s.pending == .Bugs && cmds.host.len() == 1u64
+    let list_json = "{\"bugs\":[{\"id\":2,\"title\":\"Título duplicado\",\"area\":\"compiler\",\"status\":\"duplicado\",\"version\":\"0.0.28\",\"steps\":\"pasos 2\",\"expected\":\"esperado 2\",\"actual\":\"obtenido 2\",\"issue_url\":\"https://github.com/anomalyco/blood/issues/11952\",\"note\":\"ya existe\",\"created_at\":0},{\"id\":1,\"title\":\"Errno 13 en Windows\",\"area\":\"compiler\",\"status\":\"idea\",\"version\":\"0.0.28\",\"steps\":\"pasos 1\",\"expected\":\"\",\"actual\":\"native link failed\",\"issue_url\":\"\",\"note\":\"\",\"created_at\":0}]}"
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: list_json }), mut cmds)
+    assert !s.busy && s.pending == .None && s.bugs_loaded && s.bugs.len() == 2u64 && s.bugs[0].id == 2i64 && s.bugs_error == ""
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("Cazador de bugs de Blood") && html.contains("Candidatos (2)") && html.contains("Título duplicado")
+    assert html.contains("Errno 13 en Windows") && html.contains("Duplicado") && html.contains("Guardar candidato")
+    assert html.contains("https://github.com/anomalyco/blood/issues/11952")
+
+    // Alta: título vacío -> error local sin petición; enlace inválido -> error local.
+    let _ = on(mut s, .SubmitBug, web.Event.empty(), mut cmds)
+    assert !s.busy && s.bug_error.contains("título") && cmds.host.len() == 1u64
+    let _ = on(mut s, .BugTitle, web.Event.text(web.EVENT_INPUT, "Nuevo hallazgo"), mut cmds)
+    let _ = on(mut s, .BugIssueUrl, web.Event.text(web.EVENT_INPUT, "http://ejemplo"), mut cmds)
+    let _ = on(mut s, .SubmitBug, web.Event.empty(), mut cmds)
+    assert !s.busy && s.bug_error.contains("github") && cmds.host.len() == 1u64
+    let _ = on(mut s, .BugIssueUrl, web.Event.text(web.EVENT_INPUT, ""), mut cmds)
+    let _ = on(mut s, .BugVersion, web.Event.text(web.EVENT_INPUT, "0.0.28"), mut cmds)
+    let _ = on(mut s, .BugSteps, web.Event.text(web.EVENT_INPUT, "1. compilar 2. falla"), mut cmds)
+    let _ = on(mut s, .SubmitBug, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .BugCreate && s.bug_error == "" && cmds.host.len() == 2u64
+    let after_create = "{\"bugs\":[{\"id\":3,\"title\":\"Nuevo hallazgo\",\"area\":\"compiler\",\"status\":\"idea\",\"version\":\"0.0.28\",\"steps\":\"1. compilar 2. falla\",\"expected\":\"\",\"actual\":\"\",\"issue_url\":\"\",\"note\":\"\",\"created_at\":0}]}"
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: after_create }), mut cmds)
+    assert !s.busy && s.bugs.len() == 1u64 && s.bugs[0].id == 3i64 && s.bug_title == "" && s.bug_steps == ""
+    assert s.flash == "Candidato guardado." && s.bug_error == ""
+
+    // Cambiar estado desde la lista (select) y enlace al issue (on_change).
+    let _ = on(mut s, .SetBugStatus(3i64), web.Event.text(web.EVENT_CHANGE, "enviado"), mut cmds)
+    assert s.busy && s.pending == .BugStatus && cmds.host.len() == 3u64
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: "{\"bugs\":[{\"id\":3,\"title\":\"Nuevo hallazgo\",\"area\":\"compiler\",\"status\":\"enviado\",\"version\":\"0.0.28\",\"steps\":\"\",\"expected\":\"\",\"actual\":\"\",\"issue_url\":\"\",\"note\":\"\",\"created_at\":0}]}" }), mut cmds)
+    assert s.bugs[0].status == "enviado" && s.flash == "Estado actualizado."
+    let _ = on(mut s, .SetBugIssue(3i64), web.Event.text(web.EVENT_CHANGE, "https://github.com/anomalyco/blood/issues/77"), mut cmds)
+    assert s.busy && s.pending == .BugIssue && cmds.host.len() == 4u64
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: "{\"bugs\":[{\"id\":3,\"title\":\"Nuevo hallazgo\",\"area\":\"compiler\",\"status\":\"enviado\",\"version\":\"0.0.28\",\"steps\":\"\",\"expected\":\"\",\"actual\":\"\",\"issue_url\":\"https://github.com/anomalyco/blood/issues/77\",\"note\":\"\",\"created_at\":0}]}" }), mut cmds)
+    assert s.bugs[0].issue_url.ends_with("/77") && s.flash == "Enlace guardado."
+
+    // Error del servidor en una acción de la lista y fallo de red en el alta.
+    let _ = on(mut s, .SetBugIssue(3i64), web.Event.text(web.EVENT_CHANGE, "https://github.com/anomalyco/blood/issues/78"), mut cmds)
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 400u32, body: "{\"error\":\"issue_url: debe ser un enlace https de GitHub\"}" }), mut cmds)
+    assert !s.busy && s.bugs_error.contains("https de GitHub") && s.pending == .None
+    let _ = on(mut s, .BugTitle, web.Event.text(web.EVENT_INPUT, "Otro"), mut cmds)
+    let _ = on(mut s, .SubmitBug, web.Event.empty(), mut cmds)
+    let _ = notify(mut s, web.HostEvent.FetchErr(s.req_id, "timeout"), mut cmds)
+    assert !s.busy && s.bug_error.contains("timeout") && s.pending == .None
+
+    // Borrar.
+    let _ = on(mut s, .BugDelete(3i64), web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .BugDelete
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: "{\"bugs\":[]}" }), mut cmds)
+    assert !s.busy && s.bugs.is_empty() && s.flash == "Candidato borrado."
 }

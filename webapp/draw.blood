@@ -37,6 +37,7 @@ priv fn draw_tabs(s: State, mut v: web.View<Msg>) {
         tab_btn(s.tab, .Progress, "Progreso", mut v)
         tab_btn(s.tab, .Reminders, "Avisos", mut v)
         tab_btn(s.tab, .Ask, "Preguntar", mut v)
+        tab_btn(s.tab, .Bugs, "Bugs", mut v)
     }
 }
 
@@ -772,6 +773,223 @@ priv fn draw_ask(s: State, mut v: web.View<Msg>) {
     }
 }
 
+// --- Bugs (tracker de candidatos a issue de Blood, Fase 5) ---
+
+priv fn bug_status_label(status: str) -> str {
+    if status == "idea" {
+        "Idea"
+    } else if status == "reproducido" {
+        "Reproducido"
+    } else if status == "enviado" {
+        "Enviado"
+    } else if status == "aceptado" {
+        "Aceptado"
+    } else if status == "duplicado" {
+        "Duplicado"
+    } else if status == "descartado" {
+        "Descartado"
+    } else {
+        status.clone()
+    }
+}
+
+priv fn draw_bugs(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("section-head")
+        v.h2 { v => v.text("Cazador de bugs de Blood") }
+        v.p { v => v.class("muted small"); v.text("Candidatos a issue en anomalyco/blood: versión, pasos, esperado y obtenido. Se guardan en la app; los duplicados conocidos no se reenvían.") }
+    }
+    if !s.bugs_loaded {
+        v.section { v =>
+            v.class("card")
+            if !s.bugs_error.is_empty() {
+                v.p { v => v.class("error"); v.text(s.bugs_error) }
+            }
+            v.p { v => v.class("muted"); v.text("Cargando candidatos…") }
+            btn(mut v, "Cargar candidatos", .ReloadBugs, "", s.busy)
+        }
+    }
+    if s.bugs_loaded {
+        if !s.bugs_error.is_empty() {
+            v.p { v => v.class("error"); v.text(s.bugs_error) }
+        }
+        v.section { v =>
+            v.class("card")
+            v.h2 { v => v.text("Nuevo candidato") }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Título") }
+                v.input { v =>
+                    v.type_attr("text")
+                    v.placeholder("p. ej. Windows: native link failed con el .exe en marcha")
+                    v.value_prop(s.bug_title)
+                    v.on_input(.BugTitle)
+                }
+            }
+            v.div { v =>
+                v.class("form-grid")
+                v.label { v =>
+                    v.class("field")
+                    v.span { v => v.text("Área") }
+                    v.select { v =>
+                        v.on_change(.BugArea)
+                        v.option { v => v.attr("value", "compiler"); v.text("compiler") }
+                        v.option { v => v.attr("value", "std"); v.text("std") }
+                        v.option { v => v.attr("value", "web"); v.text("web") }
+                        v.option { v => v.attr("value", "install"); v.text("install") }
+                        v.option { v => v.attr("value", "other"); v.text("otro") }
+                        v.value_prop(s.bug_area)
+                    }
+                }
+                v.label { v =>
+                    v.class("field")
+                    v.span { v => v.text("Estado") }
+                    v.select { v =>
+                        v.on_change(.BugStatusField)
+                        v.option { v => v.attr("value", "idea"); v.text("Idea") }
+                        v.option { v => v.attr("value", "reproducido"); v.text("Reproducido") }
+                        v.option { v => v.attr("value", "enviado"); v.text("Enviado") }
+                        v.option { v => v.attr("value", "aceptado"); v.text("Aceptado") }
+                        v.option { v => v.attr("value", "duplicado"); v.text("Duplicado") }
+                        v.option { v => v.attr("value", "descartado"); v.text("Descartado") }
+                        v.value_prop(s.bug_status)
+                    }
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Versión de Blood") }
+                v.input { v =>
+                    v.type_attr("text")
+                    v.placeholder("blood --version (p. ej. 0.0.28)")
+                    v.value_prop(s.bug_version)
+                    v.on_input(.BugVersion)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Pasos (mínimo reproducible)") }
+                v.textarea { v =>
+                    v.attr("rows", "3")
+                    v.placeholder("1. … 2. … 3. …")
+                    v.value_prop(s.bug_steps)
+                    v.on_input(.BugSteps)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Esperado") }
+                v.textarea { v =>
+                    v.attr("rows", "2")
+                    v.value_prop(s.bug_expected)
+                    v.on_input(.BugExpected)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Obtenido") }
+                v.textarea { v =>
+                    v.attr("rows", "2")
+                    v.value_prop(s.bug_actual)
+                    v.on_input(.BugActual)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Enlace al issue (opcional)") }
+                v.input { v =>
+                    v.type_attr("url")
+                    v.placeholder("https://github.com/anomalyco/blood/issues/N")
+                    v.value_prop(s.bug_issue_url)
+                    v.on_input(.BugIssueUrl)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Nota") }
+                v.input { v =>
+                    v.type_attr("text")
+                    v.placeholder("p. ej. ya existe #1234 (no duplicar)")
+                    v.value_prop(s.bug_note)
+                    v.on_input(.BugNote)
+                }
+            }
+            if !s.bug_error.is_empty() {
+                v.p { v => v.class("error"); v.text(s.bug_error) }
+            }
+            primary(mut v, if s.busy && s.pending == .BugCreate { "Guardando…" } else { "Guardar candidato" }, .SubmitBug, s.busy)
+        }
+        v.section { v =>
+            v.class("card")
+            v.h2 { v => v.text("Candidatos (${s.bugs.len()})") }
+            if s.bugs.is_empty() {
+                v.p { v => v.class("muted"); v.text("Todavía no hay candidatos.") }
+            } else {
+                for b in s.bugs {
+                    v.div { v =>
+                        v.class("bug")
+                        v.div { v =>
+                            v.class("bug__head")
+                            v.strong { v => v.text(b.title) }
+                            v.span { v => v.class("badge"); v.text(b.area) }
+                            v.span { v => v.class("badge"); v.text(bug_status_label(b.status)) }
+                        }
+                        if !b.version.is_empty() {
+                            v.p { v => v.class("reminder__meta"); v.text("Blood ${b.version}") }
+                        }
+                        if !b.steps.is_empty() {
+                            v.p { v => v.class("bug__text"); v.text("Pasos: ${b.steps}") }
+                        }
+                        if !b.expected.is_empty() {
+                            v.p { v => v.class("bug__text"); v.text("Esperado: ${b.expected}") }
+                        }
+                        if !b.actual.is_empty() {
+                            v.p { v => v.class("bug__text"); v.text("Obtenido: ${b.actual}") }
+                        }
+                        if !b.issue_url.is_empty() {
+                            v.p { v => v.class("bug__text"); v.text("Issue: ${b.issue_url}") }
+                        }
+                        if !b.note.is_empty() {
+                            v.p { v => v.class("reminder__meta"); v.text(b.note) }
+                        }
+                        v.div { v =>
+                            v.class("form-grid")
+                            v.label { v =>
+                                v.class("field")
+                                v.span { v => v.text("Estado") }
+                                v.select { v =>
+                                    v.on_change(.SetBugStatus(b.id))
+                                    v.option { v => v.attr("value", "idea"); v.text("Idea") }
+                                    v.option { v => v.attr("value", "reproducido"); v.text("Reproducido") }
+                                    v.option { v => v.attr("value", "enviado"); v.text("Enviado") }
+                                    v.option { v => v.attr("value", "aceptado"); v.text("Aceptado") }
+                                    v.option { v => v.attr("value", "duplicado"); v.text("Duplicado") }
+                                    v.option { v => v.attr("value", "descartado"); v.text("Descartado") }
+                                    v.value_prop(b.status)
+                                }
+                            }
+                            v.label { v =>
+                                v.class("field")
+                                v.span { v => v.text("Enlace al issue") }
+                                v.input { v =>
+                                    v.type_attr("url")
+                                    v.placeholder("https://github.com/anomalyco/blood/issues/N")
+                                    v.value_prop(b.issue_url)
+                                    v.on_change(.SetBugIssue(b.id))
+                                }
+                            }
+                        }
+                        v.div { v =>
+                            v.class("actions")
+                            btn(mut v, "Borrar", .BugDelete(b.id), "btn--danger", s.busy)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn draw(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class("app")
@@ -848,6 +1066,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                     .Progress => draw_progress(s, mut v)
                     .Reminders => draw_reminders(s, mut v)
                     .Ask => draw_ask(s, mut v)
+                    .Bugs => draw_bugs(s, mut v)
                 }
             }
         }

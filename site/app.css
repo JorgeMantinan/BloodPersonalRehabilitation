@@ -440,6 +440,36 @@ body {
   border-color: var(--accent);
 }
 
+/* Tracker de bugs (Fase 5) */
+.bug {
+  padding: 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #eef2f6;
+  margin-top: 10px;
+}
+
+.bug__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bug__head strong {
+  flex: 1 1 100%;
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.bug__text {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #334155;
+}
+
 /* Respuesta RAG */
 .answer {
   white-space: pre-wrap;

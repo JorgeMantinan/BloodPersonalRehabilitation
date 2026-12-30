@@ -192,6 +192,53 @@ pub struct AskBody {
     pub question: str
 }
 
+// --- Tracker de bugs de Blood (Fase 5) ---
+
+@derive(std.Json, Eq, Show)
+pub struct BugDto {
+    pub id: i64
+    pub title: str
+    pub area: str
+    pub status: str
+    pub version: str
+    pub steps: str
+    pub expected: str
+    pub actual: str
+    pub issue_url: str
+    pub note: str
+    pub created_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BugsDto {
+    pub bugs: Vec<BugDto>
+}
+
+@derive(std.Json)
+pub struct BugCreateBody {
+    pub title: str
+    pub area: str
+    pub status: str
+    pub version: str
+    pub steps: str
+    pub expected: str
+    pub actual: str
+    pub issue_url: str
+    pub note: str
+}
+
+@derive(std.Json)
+pub struct BugStatusBody {
+    pub id: i64
+    pub status: str
+}
+
+@derive(std.Json)
+pub struct BugIssueBody {
+    pub id: i64
+    pub issue_url: str
+}
+
 // --- Estado de la interfaz ---
 
 @derive(Copy, Eq, Show)
@@ -202,6 +249,7 @@ pub enum Tab {
     Progress
     Reminders
     Ask
+    Bugs
 }
 
 @derive(Copy, Eq, Show)
@@ -216,6 +264,11 @@ pub enum Pending {
     ReminderToggle
     ReminderDelete
     Ask
+    Bugs
+    BugCreate
+    BugStatus
+    BugIssue
+    BugDelete
 }
 
 @derive(Copy, Eq, Show)
@@ -257,6 +310,20 @@ pub enum Msg {
     DismissAlert(u64)
     AskQuestion
     SubmitAsk
+    ReloadBugs
+    BugTitle
+    BugArea
+    BugStatusField
+    BugVersion
+    BugSteps
+    BugExpected
+    BugActual
+    BugIssueUrl
+    BugNote
+    SubmitBug
+    SetBugStatus(i64)
+    SetBugIssue(i64)
+    BugDelete(i64)
 }
 
 /// Aviso que ha tocado y se muestra como alerta dentro de la app.
@@ -329,6 +396,20 @@ pub struct State {
     pub ask_citations: Vec<AskCitation>
     pub ask_error: str
     pub ask_loaded: bool
+    // Tracker de bugs (Fase 5)
+    pub bugs: Vec<BugDto>
+    pub bugs_loaded: bool
+    pub bugs_error: str
+    pub bug_title: str
+    pub bug_area: str
+    pub bug_status: str
+    pub bug_version: str
+    pub bug_steps: str
+    pub bug_expected: str
+    pub bug_actual: str
+    pub bug_issue_url: str
+    pub bug_note: str
+    pub bug_error: str
 }
 
 pub fn initial_state() -> State {
@@ -386,6 +467,19 @@ pub fn initial_state() -> State {
         ask_citations: [],
         ask_error: "",
         ask_loaded: false,
+        bugs: [],
+        bugs_loaded: false,
+        bugs_error: "",
+        bug_title: "",
+        bug_area: "compiler",
+        bug_status: "idea",
+        bug_version: "",
+        bug_steps: "",
+        bug_expected: "",
+        bug_actual: "",
+        bug_issue_url: "",
+        bug_note: "",
+        bug_error: "",
     }
 }
 
@@ -936,6 +1030,11 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .Go(tab) => {
             s.tab = tab
             s.action_error = ""
+            if tab == .Bugs && !s.bugs_loaded && !s.busy {
+                if begin_request(mut s, mut cmds, .Bugs, "") {
+                    cmds.fetch_get(s.req_id, "/api/bugs")
+                }
+            }
         }
         .Reload => {
             s.load_error = ""
@@ -1060,6 +1159,60 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 cmds.fetch_req(s.req_id, "POST", "/api/ask", std.json.encode(AskBody { question: s.ask_question.clone() }))
             }
         }
+        .ReloadBugs => {
+            s.bugs_error = ""
+            if begin_request(mut s, mut cmds, .Bugs, "") {
+                cmds.fetch_get(s.req_id, "/api/bugs")
+            }
+        }
+        .BugTitle => s.bug_title = ev.value.clone()
+        .BugArea => s.bug_area = ev.value.clone()
+        .BugStatusField => s.bug_status = ev.value.clone()
+        .BugVersion => s.bug_version = ev.value.clone()
+        .BugSteps => s.bug_steps = ev.value.clone()
+        .BugExpected => s.bug_expected = ev.value.clone()
+        .BugActual => s.bug_actual = ev.value.clone()
+        .BugIssueUrl => s.bug_issue_url = ev.value.clone()
+        .BugNote => s.bug_note = ev.value.clone()
+        .SubmitBug => {
+            if s.bug_title.trim().is_empty() {
+                s.bug_error = "Escribe un título para el candidato."
+            } else if !s.bug_issue_url.is_empty() && !s.bug_issue_url.starts_with("https://github.com/") {
+                s.bug_error = "El enlace al issue debe empezar por https://github.com/."
+            } else if begin_request(mut s, mut cmds, .BugCreate, "Candidato guardado.") {
+                s.bug_error = ""
+                cmds.fetch_req(s.req_id, "POST", "/api/bugs", std.json.encode(BugCreateBody {
+                    title: s.bug_title.trim().clone(),
+                    area: s.bug_area.clone(),
+                    status: s.bug_status.clone(),
+                    version: s.bug_version.clone(),
+                    steps: s.bug_steps.clone(),
+                    expected: s.bug_expected.clone(),
+                    actual: s.bug_actual.clone(),
+                    issue_url: s.bug_issue_url.trim().clone(),
+                    note: s.bug_note.clone(),
+                }))
+            }
+        }
+        .SetBugStatus(id) => {
+            let status = ev.value.clone()
+            if begin_request(mut s, mut cmds, .BugStatus, "Estado actualizado.") {
+                cmds.fetch_req(s.req_id, "POST", "/api/bugs/status", std.json.encode(BugStatusBody { id, status }))
+            }
+        }
+        .SetBugIssue(id) => {
+            let issue_url = ev.value.trim().clone()
+            if !issue_url.is_empty() && !issue_url.starts_with("https://github.com/") {
+                s.bugs_error = "El enlace al issue debe empezar por https://github.com/."
+            } else if begin_request(mut s, mut cmds, .BugIssue, "Enlace guardado.") {
+                cmds.fetch_req(s.req_id, "POST", "/api/bugs/issue", std.json.encode(BugIssueBody { id, issue_url }))
+            }
+        }
+        .BugDelete(id) => {
+            if begin_request(mut s, mut cmds, .BugDelete, "Candidato borrado.") {
+                cmds.fetch_req(s.req_id, "POST", "/api/bugs/delete", std.json.encode(IdBody { id }))
+            }
+        }
     }
     true
 }
@@ -1088,6 +1241,47 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
                 } else {
                     s.ask_error = error_message(reply.body, reply.status)
                     s.ask_loaded = false
+                }
+                return true
+            }
+            if s.pending is .Bugs || s.pending is .BugCreate || s.pending is .BugStatus || s.pending is .BugIssue || s.pending is .BugDelete {
+                let p = s.pending
+                let flash = s.pending_flash.clone()
+                s.pending = .None
+                s.pending_flash = ""
+                if reply.status == 200u32 {
+                    let decoded = try { std.json.decode<BugsDto>(reply.body)? }
+                    match decoded {
+                        .Ok(dto) => {
+                            s.bugs = dto.bugs
+                            s.bugs_loaded = true
+                            s.bugs_error = ""
+                            if p == .BugCreate {
+                                s.bug_title = ""
+                                s.bug_steps = ""
+                                s.bug_expected = ""
+                                s.bug_actual = ""
+                                s.bug_issue_url = ""
+                                s.bug_note = ""
+                                s.bug_error = ""
+                            }
+                            s.flash = flash
+                        }
+                        .Err(_) => {
+                            if p == .BugCreate {
+                                s.bug_error = "Respuesta del servidor ilegible."
+                            } else {
+                                s.bugs_error = "Respuesta del servidor ilegible."
+                            }
+                        }
+                    }
+                } else {
+                    let message = error_message(reply.body, reply.status)
+                    if p == .BugCreate {
+                        s.bug_error = message
+                    } else {
+                        s.bugs_error = message
+                    }
                 }
                 return true
             }
@@ -1121,12 +1315,20 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
         .FetchErr(id, why) if id == s.req_id => {
             s.busy = false
             let was_ask = s.pending is .Ask
+            let was_bug = s.pending is .Bugs || s.pending is .BugCreate || s.pending is .BugStatus || s.pending is .BugIssue || s.pending is .BugDelete
+            let bug_create = s.pending is .BugCreate
             s.pending = .None
             s.pending_flash = ""
             let message = "Sin conexión con el servidor: ${why}"
             if was_ask {
                 s.ask_error = message
                 s.ask_loaded = false
+            } else if was_bug {
+                if bug_create {
+                    s.bug_error = message
+                } else {
+                    s.bugs_error = message
+                }
             } else if !s.loaded {
                 s.load_error = message
             } else {
