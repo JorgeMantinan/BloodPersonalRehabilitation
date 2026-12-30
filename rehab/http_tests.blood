@@ -1,0 +1,147 @@
+﻿namespace rehab
+
+// Tests del servidor HTTP: parser, rutas, MIME, render y despacho estático/API.
+
+test "http: find_bytes y split_target" {
+    assert find_bytes(b"hola mundo", b"mundo") == 5i64
+    assert find_bytes(b"hola", b"l") == 2i64
+    assert find_bytes(b"hola", b"z") == -1i64
+    assert find_bytes(b"", b"x") == -1i64
+    assert find_bytes(b"abc", b"") == -1i64
+    assert find_bytes(b"\r\n\r\nabc", b"\r\n\r\n") == 0i64
+    assert find_bytes(b"HTTP/1.1 200 OK\r\nX: 1\r\n\r\nbody", b"\r\n\r\n") == 21i64
+
+    let (p1, q1) = split_target("/api/overview?tz=3600&x=1")
+    assert p1 == "/api/overview" && q1 == "tz=3600&x=1"
+    let (p2, q2) = split_target("/")
+    assert p2 == "/" && q2 == ""
+    let (p3, q3) = split_target("/a?")
+    assert p3 == "/a" && q3 == ""
+}
+
+test "http: parse_request_head lee método, destino y Content-Length" {
+    let head = "GET /api/overview?x=1 HTTP/1.1\r\nHost: 192.168.1.10:8090\r\ncontent-length: 42\r\nContent-Type: application/json\r\n\r\n"
+    let .Some(h) = parse_request_head(head) else { assert false; return }
+    assert h.method == "GET" && h.target == "/api/overview?x=1" && h.content_length == 42u64
+
+    let .Some(p) = parse_request_head("POST /api/records HTTP/1.1\r\nContent-Length:7\r\n\r\n") else { assert false; return }
+    assert p.method == "POST" && p.target == "/api/records" && p.content_length == 7u64
+
+    let .Some(g) = parse_request_head("HEAD / HTTP/1.1\r\nHost: x\r\n\r\n") else { assert false; return }
+    assert g.method == "HEAD" && g.content_length == 0u64
+
+    assert parse_request_head("") is .None
+    assert parse_request_head("solo-una-palabra") is .None
+}
+
+test "http: MIME por extensión" {
+    assert mime_for("index.html") == "text/html; charset=utf-8"
+    assert mime_for("assets/app.abc.css") == "text/css; charset=utf-8"
+    assert mime_for("assets/blood-dom.abc.js") == "text/javascript; charset=utf-8"
+    assert mime_for("assets/app.abc.wasm") == "application/wasm"
+    assert mime_for("manifest.webmanifest") == "application/manifest+json"
+    assert mime_for("build-manifest.json") == "application/json; charset=utf-8"
+    assert mime_for("icons/icon-192.png") == "image/png"
+    assert mime_for("favicon.svg") == "image/svg+xml"
+    assert mime_for("robots.txt") == "text/plain; charset=utf-8"
+    assert mime_for("raro.bin") == "application/octet-stream"
+}
+
+test "http: solo rutas relativas seguras" {
+    assert is_safe_url_path("/")
+    assert is_safe_url_path("/index.html")
+    assert is_safe_url_path("/assets/app.abc123.css")
+    assert is_safe_url_path("/icons/icon-192.png")
+    assert !is_safe_url_path("")
+    assert !is_safe_url_path("index.html")
+    assert !is_safe_url_path("/../secret.txt")
+    assert !is_safe_url_path("/assets/../secret")
+    assert !is_safe_url_path("/a/./b")
+    assert !is_safe_url_path("/a\\b")
+    assert !is_safe_url_path("/con espacio")
+    assert !is_safe_url_path("/a?x=1")
+    assert !is_safe_url_path("/C:/Windows/win.ini")
+    assert !is_safe_url_path("/ñ")
+}
+
+test "http: render_response arma estado, cabeceras y cuerpo" {
+    let resp = HttpResponse {
+        status: 200u16,
+        content_type: "application/json; charset=utf-8",
+        cache_control: "no-store",
+        body: std.bytes.of_str("{\"ok\":true}"),
+    }
+    let bytes = render_response(resp, true)
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    assert text.starts_with("HTTP/1.1 200 OK\r\n")
+    assert text.contains("Content-Type: application/json; charset=utf-8\r\n")
+    assert text.contains("Content-Length: 11\r\n")
+    assert text.contains("Cache-Control: no-store\r\n")
+    assert text.contains("Connection: close\r\n\r\n")
+    assert text.ends_with("{\"ok\":true}")
+
+    // HEAD: mismas cabeceras y Content-Length, sin cuerpo.
+    let head = render_response(resp, false)
+    let head_text = std.text.from_utf8_lossy(head.view_of())
+    assert head_text.contains("Content-Length: 11\r\n")
+    assert head_text.ends_with("\r\n\r\n")
+    assert head.len() == bytes.len() - 11u64
+    assert status_text(404u16) == "Not Found" && status_text(500u16) == "Internal Server Error"
+}
+
+priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } {
+    let bytes = std.bytes.of_str(text)
+    std.sys.Fs.write(path, bytes) catch {
+        std.sys.IoError { .. } => assert false,
+    }
+}
+
+priv fn req_of(method: str, target: str, body: str) -> HttpReq {
+    HttpReq { method: method.clone(), target: target.clone(), body: body.clone() }
+}
+
+test "http: dispatch sirve el sitio estático y enruta /api/*" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let tmp = std.test.TempDir.with_prefix("rehab-http")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dist = tmp.path()
+        std.sys.Fs.create_dir(std.path.join(dist, "assets"))?
+        write_text_file(std.path.join(dist, "index.html"), "<!doctype html><title>rehab</title>")
+        write_text_file(std.path.join(dist, "assets/app.abc123.css"), "body{color:#222}")
+        write_text_file(std.path.join(dist, "manifest.webmanifest"), "{\"name\":\"Rehab\"}")
+
+        // Raíz -> index.html sin caché agresiva.
+        let home = dispatch(dist, req_of("GET", "/", ""))
+        assert home.status == 200u16 && home.content_type == "text/html; charset=utf-8"
+        assert home.cache_control == "no-cache"
+        assert std.text.from_utf8_lossy(home.body.view_of()).contains("rehab")
+
+        // Assets con hash -> cache inmutable y MIME correcto.
+        let css = dispatch(dist, req_of("GET", "/assets/app.abc123.css?v=1", ""))
+        assert css.status == 200u16 && css.content_type == "text/css; charset=utf-8"
+        assert css.cache_control.contains("immutable")
+        let man = dispatch(dist, req_of("GET", "/manifest.webmanifest", ""))
+        assert man.status == 200u16 && man.content_type == "application/manifest+json"
+
+        // HEAD no lleva cuerpo pero mantiene Content-Length.
+        let head = dispatch(dist, req_of("HEAD", "/", ""))
+        let head_bytes = render_response(head, false)
+        let head_text = std.text.from_utf8_lossy(head_bytes.view_of())
+        assert head_text.starts_with("HTTP/1.1 200 OK\r\n") && !head_text.contains("<title>rehab</title>")
+
+        // 404, 405, 400 por traversal y API.
+        assert dispatch(dist, req_of("GET", "/no-existe.txt", "")).status == 404u16
+        assert dispatch(dist, req_of("POST", "/", "")).status == 405u16
+        assert dispatch(dist, req_of("GET", "/../secreto", "")).status == 400u16
+        let health = dispatch(dist, req_of("GET", "/api/health", ""))
+        assert health.status == 200u16 && health.content_type == "application/json; charset=utf-8"
+        assert std.text.from_utf8_lossy(health.body.view_of()) == "{\"ok\":true}"
+        let nope = dispatch(dist, req_of("GET", "/api/no-existe", ""))
+        assert nope.status == 404u16 && nope.content_type == "application/json; charset=utf-8"
+        let unknown_method = dispatch(dist, req_of("DELETE", "/api/health", ""))
+        assert unknown_method.status == 405u16
+        let created = dispatch(dist, req_of("POST", "/api/session/start", "{\"note\":\"\"}"))
+        assert created.status == 200u16
+        assert std.text.from_utf8_lossy(created.body.view_of()).contains("\"session\"")
+    }
+}

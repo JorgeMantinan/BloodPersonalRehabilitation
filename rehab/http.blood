@@ -1,0 +1,281 @@
+﻿namespace rehab
+
+// Servidor HTTP/1.1 mínimo sobre std.sys.Net (sin dependencias): sirve el
+// sitio estático de `site/dist` y enruta /api/* al backend SQL. Una petición
+// por conexión (Connection: close), pensado para uso personal en la LAN.
+
+@derive(Eq, Show)
+pub struct RequestHead {
+    pub method: str
+    pub target: str
+    pub content_length: u64
+}
+
+@derive(Eq, Show)
+pub struct HttpResponse {
+    pub status: u16
+    pub content_type: str
+    pub cache_control: str
+    pub body: Vec<u8>
+}
+
+pub fn status_text(code: u16) -> str {
+    match code {
+        200u16 => "OK"
+        201u16 => "Created"
+        400u16 => "Bad Request"
+        403u16 => "Forbidden"
+        404u16 => "Not Found"
+        405u16 => "Method Not Allowed"
+        413u16 => "Payload Too Large"
+        500u16 => "Internal Server Error"
+        _ => "OK"
+    }
+}
+
+/// Busca la primera aparición de `needle` en `haystack`; -1 si no está.
+pub fn find_bytes(haystack: [u8], needle: [u8]) -> i64 {
+    let n = needle.len()
+    let h = haystack.len()
+    if n == 0u64 || h < n {
+        return -1i64
+    }
+    let last = h - n
+    for i in 0..=last {
+        let eq = for j in 0..n {
+            if haystack[i + j] != needle[j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if eq {
+            return i.to_i64()
+        }
+    }
+    -1i64
+}
+
+/// Separa `/ruta?consulta` en (ruta, consulta).
+pub fn split_target(target: str) -> (str, str) {
+    for i in 0..target.len() {
+        if target.byte(i) == '?' {
+            return (target[0..i].clone(), target[i + 1u64..].clone())
+        }
+    }
+    (target.clone(), "")
+}
+
+/// Parsea la cabecera de una petición HTTP (línea de petición + cabeceras).
+pub fn parse_request_head(text: str) -> Option<RequestHead> {
+    let lines = text.lines()
+    if lines.is_empty() {
+        return .None
+    }
+    let parts = lines[0].split(" ")
+    if parts.len() < 2u64 {
+        return .None
+    }
+    let method = parts[0].trim().clone()
+    let target = parts[1].trim().clone()
+    let content_length: u64 = 0
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let .Ok(colon) = (try line.find(":")) else { continue }
+        let name = std.text.ascii_lower_str(line[0..colon].trim())
+        if name == "content-length" {
+            let value = line[colon + 1u64..].trim()
+            content_length = std.num.parse_u64(value) ?? 0u64
+        }
+    }
+    .Some(RequestHead { method, target, content_length })
+}
+
+pub fn mime_for(name: str) -> str {
+    if name.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if name.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if name.ends_with(".js") || name.ends_with(".mjs") {
+        "text/javascript; charset=utf-8"
+    } else if name.ends_with(".wasm") {
+        "application/wasm"
+    } else if name.ends_with(".webmanifest") {
+        "application/manifest+json"
+    } else if name.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if name.ends_with(".png") {
+        "image/png"
+    } else if name.ends_with(".svg") {
+        "image/svg+xml"
+    } else if name.ends_with(".ico") {
+        "image/x-icon"
+    } else if name.ends_with(".txt") {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+/// Solo rutas relativas seguras: sin `..`, sin `\`, sin `:` ni caracteres raros.
+pub fn is_safe_url_path(path: str) -> bool {
+    if path.is_empty() || path.byte(0) != '/' || path.len() > 256u64 {
+        return false
+    }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '_' || b == '.'
+        if !ok {
+            return false
+        }
+    }
+    for seg in path.split("/") {
+        if seg == ".." || seg == "." {
+            return false
+        }
+    }
+    true
+}
+
+pub fn text_response(status: u16, body: str) -> HttpResponse {
+    HttpResponse { status, content_type: "text/plain; charset=utf-8", cache_control: "no-store", body: std.bytes.of_str(body) }
+}
+
+pub fn json_response(status: u16, body: str) -> HttpResponse {
+    HttpResponse { status, content_type: "application/json; charset=utf-8", cache_control: "no-store", body: std.bytes.of_str(body) }
+}
+
+pub fn not_found_response() -> HttpResponse {
+    HttpResponse { status: 404u16, content_type: "text/html; charset=utf-8", cache_control: "no-store", body: std.bytes.of_str("<!doctype html><meta charset=\"utf-8\"><title>404</title><h1>404</h1><p>No encontrado. <a href=\"/\">Volver a la app</a>.</p>") }
+}
+
+/// Sirve un fichero de `dist_dir` para `path` (con `/` -> `index.html`).
+pub fn static_file(dist_dir: str, path: str) -> HttpResponse needs { std.sys.Fs } {
+    let rel = if path == "/" { "index.html" } else { path[1..].clone() }
+    let full = std.path.join(dist_dir, rel)
+    let bytes = std.sys.Fs.read(full) catch {
+        std.sys.IoError { .. } => return not_found_response(),
+    }
+    let cache = if path.starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" }
+    HttpResponse { status: 200u16, content_type: mime_for(rel), cache_control: cache, body: bytes }
+}
+
+/// Petición HTTP ya leída del socket (método, destino `/ruta?consulta`, cuerpo).
+@derive(Eq, Show)
+pub struct HttpReq {
+    pub method: str
+    pub target: str
+    pub body: str
+}
+
+/// Enruta una petición: `/api/*` va al backend JSON; el resto es estático.
+pub fn dispatch(dist_dir: str, req: HttpReq) -> HttpResponse needs { sql.Db, std.sys.Clock, std.sys.Fs } {
+    let (path, _query) = split_target(req.target)
+    if path.starts_with("/api/") {
+        if req.method != "GET" && req.method != "POST" {
+            return json_response(405u16, error_json("método no permitido"))
+        }
+        let reply = api_route(req.method, path, req.body)
+        return json_response(reply.status, reply.json)
+    }
+    if req.method != "GET" && req.method != "HEAD" {
+        return text_response(405u16, "Método no permitido\n")
+    }
+    if !is_safe_url_path(path) {
+        return text_response(400u16, "Ruta inválida\n")
+    }
+    static_file(dist_dir, path)
+}
+
+/// Serializa la respuesta HTTP/1.1 completa.
+pub fn render_response(resp: HttpResponse, include_body: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(resp.body.len() + 256u64)
+    out.push_str("HTTP/1.1 ")
+    out.push_u64(resp.status.to_u64())
+    out.push_byte(' ')
+    out.push_str(status_text(resp.status))
+    out.push_str("\r\nContent-Type: ")
+    out.push_str(resp.content_type)
+    out.push_str("\r\nContent-Length: ")
+    out.push_u64(resp.body.len())
+    out.push_str("\r\nCache-Control: ")
+    out.push_str(resp.cache_control)
+    out.push_str("\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n")
+    if include_body && resp.body.len() > 0u64 {
+        out.push_bytes(resp.body.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv const MAX_HEADER_BYTES: u64 = 65_536u64
+priv const MAX_BODY_BYTES: u64 = 1_048_576u64
+
+/// Lee una petición HTTP completa del socket: cabeceras hasta `\r\n\r\n`,
+/// `Content-Length` como máximo 1 MiB, y el cuerpo correspondiente.
+priv fn read_http_request(fd: std.os.Fd) -> Option<(str, str, str)> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let header_end: i64 = -1
+    while header_end < 0 {
+        if buf.len() > MAX_HEADER_BYTES {
+            return .None
+        }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096u64) catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        if n == 0u64 {
+            return .None
+        }
+        header_end = {
+            let view = buf.view_of()
+            find_bytes(view, b"\r\n\r\n")
+        }
+    }
+    let hlen = header_end.to_u64()
+    let head_text = std.text.from_utf8_lossy(buf.view_of()[0..hlen])
+    let .Some(head) = parse_request_head(head_text) else { return .None }
+    if head.content_length > MAX_BODY_BYTES {
+        return .None
+    }
+    let total = hlen + 4u64 + head.content_length
+    while buf.len() < total {
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096u64) catch {
+            std.sys.IoError { .. } => return .None,
+        }
+        if n == 0u64 {
+            return .None
+        }
+    }
+    let body = std.text.from_utf8_lossy(buf.view_of()[hlen + 4u64..total])
+    .Some((head.method, head.target, body))
+}
+
+/// Bucle del servidor: acepta conexiones en `host:port` y responde una a una.
+/// Pensado para la LAN doméstica (un solo usuario, tráfico bajo).
+pub fn serve(dist_dir: str, host: str, port: u16) needs { std.sys.Net, std.sys.Fs, sql.Db, std.sys.Clock } fails { std.sys.IoError } {
+    let ip = std.sys.Ipv4Addr.parse(host) ?? std.sys.Ipv4Addr.UNSPECIFIED
+    let addr = std.sys.SocketAddr.V4 { ip, port }
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64, v6_only: .None }
+    let listener = std.sys.Net.listen(addr, opts)?
+    let stop = false
+    while !stop {
+        let conn = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        let req = read_http_request(conn)
+        match req {
+            .Some((method, target, body)) => {
+                let include_body = method != "HEAD"
+                let resp = dispatch(dist_dir, HttpReq { method, target, body })
+                let bytes = render_response(resp, include_body)
+                std.sys.Net.send(conn, bytes.view_of()) ?? ()
+            }
+            .None => {
+                let resp = text_response(400u16, "Petición inválida\n")
+                let bytes = render_response(resp, true)
+                std.sys.Net.send(conn, bytes.view_of()) ?? ()
+            }
+        }
+        std.sys.Net.close_quiet(move conn)
+    }
+    std.sys.Net.close_quiet(move listener)
+}

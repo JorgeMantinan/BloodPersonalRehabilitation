@@ -1,17 +1,140 @@
-namespace rehab
+﻿namespace rehab
 
-/// Punto de entrada: abre (o crea) `rehab.db` en el directorio actual, aplica
-/// las migraciones pendientes y muestra un resumen. Todavía no hay UI ni menú:
-/// la lógica de dominio y los casos de uso viven en `model.blood`,
-/// `store.blood` y `service.blood` y se consumirán desde la web de la Fase 2.
+// Servidor nativo de la app: DB SQLite (data/rehab.db), semilla personal
+// (data/catalogo_inicial.json, ignorada por git) y HTTP en la LAN sirviendo
+// el sitio construido en site/dist (PWA + isla WASM de webapp/).
+
+priv const DEFAULT_PORT: u16 = 8090u16
+priv const DEFAULT_HOST: str = "0.0.0.0"
+priv const DEFAULT_DIST: str = "site/dist"
+priv const DEFAULT_DB: str = "data/rehab.db"
+priv const DEFAULT_SEED: str = "data/catalogo_inicial.json"
+
+priv struct Options {
+    port: u16
+    host: str
+    dist: str
+    db: str
+    seed: str
+    do_seed: bool
+}
+
+priv fn usage() -> str {
+    "rehab — servidor local de rehabilitación\n\nuso: rehab [opciones]\n  --port N     puerto TCP (por defecto 8090)\n  --host IP    dirección de escucha (por defecto 0.0.0.0, toda la LAN)\n  --dist DIR   sitio estático construido (por defecto site/dist)\n  --db RUTA    base SQLite (por defecto data/rehab.db)\n  --seed RUTA  catálogo JSON personal (por defecto data/catalogo_inicial.json)\n  --no-seed    no importar la semilla\n  --help       esta ayuda\n"
+}
+
+priv fn parse_options(args: Vec<str>) -> Options {
+    let opts = Options {
+        port: DEFAULT_PORT,
+        host: DEFAULT_HOST.clone(),
+        dist: DEFAULT_DIST.clone(),
+        db: DEFAULT_DB.clone(),
+        seed: DEFAULT_SEED.clone(),
+        do_seed: true,
+    }
+    let i = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--port" && i + 1u64 < args.len() {
+            let parsed = std.num.parse_u64(args[i + 1u64]) ?? DEFAULT_PORT.to_u64()
+            opts.port = parsed.to_u16()
+            i += 2u64
+        } else if a == "--host" && i + 1u64 < args.len() {
+            opts.host = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--dist" && i + 1u64 < args.len() {
+            opts.dist = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--db" && i + 1u64 < args.len() {
+            opts.db = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--seed" && i + 1u64 < args.len() {
+            opts.seed = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--no-seed" {
+            opts.do_seed = false
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    opts
+}
+
+/// Importa la semilla personal si existe; cualquier problema se avisa por
+/// stderr sin impedir que arranque el servidor.
+priv fn seed_file(path: str) -> u64 needs { sql.Db, std.sys.Fs, std.sys.Stdio } {
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return 0u64
+    }
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return 0u64,
+    }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    seed_from_json(text) catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("rehab: la semilla no es JSON válido; se ignora")
+            0u64
+        }
+        Error.Invalid { field, reason } => {
+            std.sys.Stdio.eprintln("rehab: semilla inválida en '$field': $reason")
+            0u64
+        }
+        _ => {
+            std.sys.Stdio.eprintln("rehab: error de base de datos importando la semilla")
+            0u64
+        }
+    }
+}
+
 pub fn main() fails { std.sys.IoError, sql.Error } {
-    provide { std.sys.Host, sql.sqlite.Open("rehab.db", .{}) } {
-        let applied = ensure_schema()?
-        let exercises = list_exercises()?
-        let sessions = list_sessions()?
-        let reminders = list_reminders()?
-        let today = day_of(now_seconds())
-        let msg = "rehab: BD lista en rehab.db · migraciones aplicadas ahora: $applied · ejercicios: ${exercises.len()} · sesiones: ${sessions.len()} · avisos: ${reminders.len()} · hoy (UTC): $today\n"
-        std.sys.Stdio.write_out(msg)?
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let show_help = false
+        for a in args {
+            if a == "--help" || a == "-h" {
+                show_help = true
+            }
+        }
+        if show_help {
+            std.sys.Stdio.write_out(usage())?
+            return
+        }
+        let opts = parse_options(args)
+
+        let parent = std.path.parent(opts.db) ?? "."
+        std.sys.Fs.make_dir_all(parent)?
+        let dist_ok = std.sys.Fs.exists(opts.dist) catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !dist_ok {
+            std.sys.Stdio.eprintln("rehab: aviso: no existe '${opts.dist}'; construye el sitio antes (ver README)")
+        }
+
+        provide { sql.sqlite.Open(opts.db.clone(), .{}) } {
+            let applied = ensure_schema()?
+            if applied > 0u64 {
+                std.sys.Stdio.write_out("rehab: migraciones aplicadas: $applied\n")?
+            }
+            if opts.do_seed {
+                let seeded = seed_file(opts.seed)
+                if seeded > 0u64 {
+                    std.sys.Stdio.write_out("rehab: semilla importada: $seeded ejercicios\n")?
+                }
+            }
+            std.sys.Stdio.write_out("rehab escuchando en http://${opts.host}:${opts.port}/\n")?
+            std.sys.Stdio.write_out("  local: http://127.0.0.1:${opts.port}/\n")?
+            let addrs = std.sys.Net.local_addrs() ?? []
+            for ip in addrs {
+                let text = std.sys.Ipv4Addr.text(ip)
+                if text != "127.0.0.1" {
+                    std.sys.Stdio.write_out("  LAN:   http://$text:${opts.port}/   (ábrelo en el móvil)\n")?
+                }
+            }
+            serve(opts.dist, opts.host, opts.port)?
+        }
     }
 }
