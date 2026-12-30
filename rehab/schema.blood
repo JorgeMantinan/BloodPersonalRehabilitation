@@ -1,0 +1,76 @@
+﻿namespace rehab
+
+// Esquema SQL forward-only de la Fase 1. Cada migración es inmutable: si hay
+// que cambiar el esquema se añade una versión nueva, nunca se edita la vieja.
+
+pub const SCHEMA_V1: str = """
+CREATE TABLE exercises (
+    slug TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    area TEXT NOT NULL,
+    status TEXT NOT NULL,
+    guidance TEXT NOT NULL,
+    sets INTEGER NOT NULL,
+    reps_min INTEGER NOT NULL,
+    reps_max INTEGER NOT NULL,
+    duration_min_s INTEGER NOT NULL,
+    duration_max_s INTEGER NOT NULL,
+    mobility_min_deg INTEGER,
+    mobility_max_deg INTEGER
+);
+CREATE TABLE sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL UNIQUE,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    note TEXT NOT NULL
+);
+CREATE TABLE set_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    exercise_slug TEXT NOT NULL REFERENCES exercises(slug),
+    set_number INTEGER NOT NULL,
+    reps INTEGER NOT NULL,
+    hold_seconds INTEGER NOT NULL,
+    mobility_deg INTEGER,
+    pain_before INTEGER NOT NULL,
+    pain_after INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    note TEXT NOT NULL,
+    UNIQUE (session_id, exercise_slug, set_number)
+);
+CREATE TABLE symptoms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at INTEGER NOT NULL,
+    pain_level INTEGER NOT NULL,
+    pain_minutes INTEGER NOT NULL,
+    swelling TEXT,
+    task TEXT NOT NULL,
+    tingling INTEGER NOT NULL,
+    weakness INTEGER NOT NULL,
+    note TEXT NOT NULL
+);
+CREATE TABLE reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    exercise_slug TEXT,
+    daily_at_minute INTEGER,
+    every_minutes INTEGER,
+    window_from INTEGER,
+    window_to INTEGER
+)
+"""
+
+/// Migraciones en orden estricto de versión.
+priv fn migrations() -> Vec<sql.Migration> {
+    let m = Vec.with_capacity<sql.Migration>(1)
+    m.push(sql.Migration { version: 1, name: "nucleo_inicial", up: SCHEMA_V1 })
+    m
+}
+
+/// Aplica las migraciones pendientes y devuelve cuántas se aplicaron.
+priv fn ensure_schema() -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.migrate(migrations())?
+}

@@ -1,0 +1,173 @@
+﻿namespace rehab
+
+// Persistencia SQL del dominio. Todas las funciones necesitan `sql.Db`:
+// en producción `sql.sqlite.Open`, en tests `sql.sqlite.Memory` /
+// `MemoryWith`. La validación de invariantes se hace aquí, antes de tocar la
+// base de datos, para que una fila inválida nunca entre.
+
+priv fn save_exercise(e: Exercise) -> () needs { sql.Db } fails { sql.Error, Error } {
+    validate_exercise(e)?
+    sql"""
+        INSERT INTO exercises (
+            slug, name, area, status, guidance,
+            sets, reps_min, reps_max, duration_min_s, duration_max_s,
+            mobility_min_deg, mobility_max_deg
+        ) VALUES (
+            ${e.slug}, ${e.name}, ${e.area}, ${e.status}, ${e.guidance},
+            ${e.sets}, ${e.reps_min}, ${e.reps_max}, ${e.duration_min_s}, ${e.duration_max_s},
+            ${e.mobility_min_deg}, ${e.mobility_max_deg}
+        )
+        ON CONFLICT(slug) DO UPDATE SET
+            name = excluded.name,
+            area = excluded.area,
+            status = excluded.status,
+            guidance = excluded.guidance,
+            sets = excluded.sets,
+            reps_min = excluded.reps_min,
+            reps_max = excluded.reps_max,
+            duration_min_s = excluded.duration_min_s,
+            duration_max_s = excluded.duration_max_s,
+            mobility_min_deg = excluded.mobility_min_deg,
+            mobility_max_deg = excluded.mobility_max_deg
+    """.exec()?
+    ()
+}
+
+priv fn find_exercise(slug: str) -> Option<Exercise> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT slug, name, area, status, guidance,
+            sets, reps_min, reps_max, duration_min_s, duration_max_s,
+            mobility_min_deg, mobility_max_deg
+        FROM exercises WHERE slug = $slug
+    """.query_opt<Exercise>()?
+}
+
+priv fn list_exercises() -> Vec<Exercise> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT slug, name, area, status, guidance,
+            sets, reps_min, reps_max, duration_min_s, duration_max_s,
+            mobility_min_deg, mobility_max_deg
+        FROM exercises ORDER BY area, name, slug
+    """.query_as<Exercise>()?
+}
+
+priv fn list_prescribable_exercises() -> Vec<Exercise> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT slug, name, area, status, guidance,
+            sets, reps_min, reps_max, duration_min_s, duration_max_s,
+            mobility_min_deg, mobility_max_deg
+        FROM exercises WHERE status IN ('allowed', 'trial') ORDER BY area, name, slug
+    """.query_as<Exercise>()?
+}
+
+priv fn delete_exercise(slug: str) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM exercises WHERE slug = $slug".exec()? > 0
+}
+
+priv fn start_session(day: str, started_at: i64, note: str) -> Session needs { sql.Db } fails { sql.Error, Error } {
+    validate_day(day)?
+    let draft = Session { id: 0, day: day.clone(), started_at, finished_at: .None, note: note.clone() }
+    validate_session(draft)?
+    sql"""
+        INSERT INTO sessions (day, started_at, finished_at, note)
+        VALUES ($day, $started_at, NULL, $note)
+        RETURNING id, day, started_at, finished_at, note
+    """.returning_one<Session>()?
+}
+
+priv fn find_session(id: i64) -> Option<Session> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, day, started_at, finished_at, note FROM sessions WHERE id = $id".query_opt<Session>()?
+}
+
+priv fn find_session_by_day(day: str) -> Option<Session> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, day, started_at, finished_at, note FROM sessions WHERE day = $day".query_opt<Session>()?
+}
+
+priv fn list_sessions() -> Vec<Session> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT id, day, started_at, finished_at, note FROM sessions ORDER BY day DESC".query_as<Session>()?
+}
+
+priv fn mark_session_finished(id: i64, finished_at: i64) -> Option<Session> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        UPDATE sessions SET finished_at = $finished_at WHERE id = $id
+        RETURNING id, day, started_at, finished_at, note
+    """.returning_opt<Session>()?
+}
+
+priv fn add_set_record(r: SetRecord) -> SetRecord needs { sql.Db } fails { sql.Error, Error } {
+    validate_set_record(r)?
+    sql"""
+        INSERT INTO set_records (
+            session_id, exercise_slug, set_number, reps, hold_seconds,
+            mobility_deg, pain_before, pain_after, recorded_at, note
+        ) VALUES (
+            ${r.session_id}, ${r.exercise_slug}, ${r.set_number}, ${r.reps}, ${r.hold_seconds},
+            ${r.mobility_deg}, ${r.pain_before}, ${r.pain_after}, ${r.recorded_at}, ${r.note}
+        )
+        RETURNING id, session_id, exercise_slug, set_number, reps, hold_seconds,
+            mobility_deg, pain_before, pain_after, recorded_at, note
+    """.returning_one<SetRecord>()?
+}
+
+priv fn list_set_records(session_id: i64) -> Vec<SetRecord> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, session_id, exercise_slug, set_number, reps, hold_seconds,
+            mobility_deg, pain_before, pain_after, recorded_at, note
+        FROM set_records WHERE session_id = $session_id ORDER BY recorded_at, id
+    """.query_as<SetRecord>()?
+}
+
+priv fn add_symptom(s: SymptomEntry) -> SymptomEntry needs { sql.Db } fails { sql.Error, Error } {
+    validate_symptom(s)?
+    sql"""
+        INSERT INTO symptoms (
+            recorded_at, pain_level, pain_minutes, swelling, task, tingling, weakness, note
+        ) VALUES (
+            ${s.recorded_at}, ${s.pain_level}, ${s.pain_minutes}, ${s.swelling}, ${s.task},
+            ${s.tingling}, ${s.weakness}, ${s.note}
+        )
+        RETURNING id, recorded_at, pain_level, pain_minutes, swelling, task, tingling, weakness, note
+    """.returning_one<SymptomEntry>()?
+}
+
+priv fn list_symptoms() -> Vec<SymptomEntry> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, recorded_at, pain_level, pain_minutes, swelling, task, tingling, weakness, note
+        FROM symptoms ORDER BY recorded_at, id
+    """.query_as<SymptomEntry>()?
+}
+
+priv fn add_reminder(r: Reminder) -> Reminder needs { sql.Db } fails { sql.Error, Error } {
+    validate_reminder(r)?
+    sql"""
+        INSERT INTO reminders (
+            title, kind, enabled, exercise_slug,
+            daily_at_minute, every_minutes, window_from, window_to
+        ) VALUES (
+            ${r.title}, ${r.kind}, ${r.enabled}, ${r.exercise_slug},
+            ${r.daily_at_minute}, ${r.every_minutes}, ${r.window_from}, ${r.window_to}
+        )
+        RETURNING id, title, kind, enabled, exercise_slug,
+            daily_at_minute, every_minutes, window_from, window_to
+    """.returning_one<Reminder>()?
+}
+
+priv fn list_reminders() -> Vec<Reminder> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, title, kind, enabled, exercise_slug,
+            daily_at_minute, every_minutes, window_from, window_to
+        FROM reminders ORDER BY id
+    """.query_as<Reminder>()?
+}
+
+priv fn set_reminder_enabled(id: i64, enabled: bool) -> Option<Reminder> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        UPDATE reminders SET enabled = $enabled WHERE id = $id
+        RETURNING id, title, kind, enabled, exercise_slug,
+            daily_at_minute, every_minutes, window_from, window_to
+    """.returning_opt<Reminder>()?
+}
+
+priv fn delete_reminder(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM reminders WHERE id = $id".exec()? > 0
+}

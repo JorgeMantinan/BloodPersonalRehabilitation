@@ -1,0 +1,121 @@
+﻿namespace rehab
+
+// Casos de uso: combinan el reloj (`std.sys.Clock`) y la base de datos
+// (`sql.Db`). En producción se proveen `std.sys.Clock.Live` y
+// `sql.sqlite.Open`; en tests `std.sys.Clock.Fixed`/`Clock.Test` y
+// `sql.sqlite.Memory`, así que reloj y BD quedan simulados sin tocar disco.
+
+/// Segundos Unix del reloj del sistema (wall clock).
+priv fn now_seconds() -> i64 needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    wall.ns / 1_000_000_000i64
+}
+
+/// Devuelve la sesión de hoy, creándola si aún no existe.
+priv fn start_today(note: str) -> Session needs { sql.Db, std.sys.Clock } fails { sql.Error, Error } {
+    let now = now_seconds()
+    let day = day_of(now)
+    match find_session_by_day(day)? {
+        .Some(existing) => existing
+        .None => start_session(day, now, note)?
+    }
+}
+
+/// Registra una serie en una sesión abierta para un ejercicio del catálogo.
+priv fn record_set(session_id: i64, exercise_slug: str, set_number: u64, reps: u64, hold_seconds: u64, mobility_deg: Option<u16>, pain_before: u8, pain_after: u8, note: str) -> SetRecord needs { sql.Db, std.sys.Clock } fails { sql.Error, Error } {
+    let existing = find_session(session_id)?
+    let .Some(session) = existing else {
+        fail reject("session_id", "sesión inexistente")
+    }
+    if session.finished_at is .Some(_) {
+        fail reject("session_id", "sesión ya cerrada")
+    }
+    if find_exercise(exercise_slug)? is .None {
+        fail reject("exercise_slug", "ejercicio inexistente en el catálogo")
+    }
+    let now = now_seconds()
+    if now < session.started_at {
+        fail reject("clock", "reloj anterior al inicio de la sesión")
+    }
+    let record = SetRecord {
+        id: 0,
+        session_id,
+        exercise_slug: exercise_slug.clone(),
+        set_number,
+        reps,
+        hold_seconds,
+        mobility_deg,
+        pain_before,
+        pain_after,
+        recorded_at: now,
+        note: note.clone(),
+    }
+    add_set_record(record)?
+}
+
+/// Cierra una sesión. Si ya estaba cerrada la devuelve tal cual.
+priv fn finish_session(session_id: i64) -> Session needs { sql.Db, std.sys.Clock } fails { sql.Error, Error } {
+    let existing = find_session(session_id)?
+    let .Some(session) = existing else {
+        fail reject("session_id", "sesión inexistente")
+    }
+    if session.finished_at is .Some(_) {
+        return session
+    }
+    let now = now_seconds()
+    if now < session.started_at {
+        fail reject("clock", "reloj anterior al inicio de la sesión")
+    }
+    let updated = mark_session_finished(session_id, now)?
+    let .Some(done) = updated else {
+        fail reject("session_id", "sesión inexistente")
+    }
+    done
+}
+
+/// Anota un síntoma para la consulta con la hora del reloj.
+priv fn log_symptom(pain_level: u8, pain_minutes: u64, swelling: Option<Swelling>, task: Task, tingling: bool, weakness: bool, note: str) -> SymptomEntry needs { sql.Db, std.sys.Clock } fails { sql.Error, Error } {
+    let now = now_seconds()
+    let entry = SymptomEntry {
+        id: 0,
+        recorded_at: now,
+        pain_level,
+        pain_minutes,
+        swelling,
+        task,
+        tingling,
+        weakness,
+        note: note.clone(),
+    }
+    add_symptom(entry)?
+}
+
+/// Avisos que tocan hoy a partir de `now_ts` (segundos Unix), ordenados por
+/// minuto local. `utc_offset_seconds` es el desplazamiento del huso horario.
+priv fn upcoming_reminders(now_ts: i64, utc_offset_seconds: i64) -> Vec<Upcoming> needs { sql.Db } fails { sql.Error } {
+    let minute = minute_of_day_local(now_ts, utc_offset_seconds)
+    let out = Vec.new<Upcoming>()
+    let reminders = list_reminders()?
+    for r in reminders {
+        match next_trigger(r, minute) {
+            .Some(at) => out.push(Upcoming { reminder_id: r.id, title: r.title.clone(), at_minute: at })
+            .None => ()
+        }
+    }
+    out.sort_by { a, b =>
+        let by_minute = a.at_minute.cmp(b.at_minute)
+        if by_minute is .Equal {
+            a.reminder_id.cmp(b.reminder_id)
+        } else {
+            by_minute
+        }
+    }
+    out
+}
+
+/// Como `upcoming_reminders`, leyendo el reloj y el huso locales reales.
+priv fn upcoming_now() -> Vec<Upcoming> needs { sql.Db, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+    let wall = std.sys.Clock.wall()
+    let offset = std.sys.Clock.zone_offset(wall)?
+    upcoming_reminders(wall.ns / 1_000_000_000i64, offset)?
+}
