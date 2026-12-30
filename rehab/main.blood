@@ -1,13 +1,17 @@
 namespace rehab
 
-pub fn greet() -> str {
-    "hello from rehab\n"
-}
-
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
-}
-
-test "greets" {
-    assert greet() == "hello from rehab\n"
+/// Punto de entrada: abre (o crea) `rehab.db` en el directorio actual, aplica
+/// las migraciones pendientes y muestra un resumen. Todavía no hay UI ni menú:
+/// la lógica de dominio y los casos de uso viven en `model.blood`,
+/// `store.blood` y `service.blood` y se consumirán desde la web de la Fase 2.
+pub fn main() fails { std.sys.IoError, sql.Error } {
+    provide { std.sys.Host, sql.sqlite.Open("rehab.db", .{}) } {
+        let applied = ensure_schema()?
+        let exercises = list_exercises()?
+        let sessions = list_sessions()?
+        let reminders = list_reminders()?
+        let today = day_of(now_seconds())
+        let msg = "rehab: BD lista en rehab.db · migraciones aplicadas ahora: $applied · ejercicios: ${exercises.len()} · sesiones: ${sessions.len()} · avisos: ${reminders.len()} · hoy (UTC): $today\n"
+        std.sys.Stdio.write_out(msg)?
+    }
 }

@@ -7,3 +7,8 @@
 *.o
 *.obj
 /rehab
+
+# Base de datos SQLite local
+*.db
+*.db-wal
+*.db-shm
