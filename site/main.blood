@@ -42,7 +42,7 @@ priv fn home_page(css_url: str, wasm_url: str) -> web.Document {
     h.meta("apple-mobile-web-app-status-bar-style", "default")
     h.meta("apple-mobile-web-app-title", "Rehab")
     h.meta("mobile-web-app-capable", "yes")
-    h.module_script("/pwa.js")
+    h.module_script("/pwa.js?v=4")
     let d = web.Document.spa_shell(move h, "rehab_app", wasm_url, "")
     d.lang = "es"
     d.body_class = "shell"

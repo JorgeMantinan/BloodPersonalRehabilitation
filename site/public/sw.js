@@ -1,7 +1,7 @@
 ﻿// Service worker de Rehab: cachea la shell (HTML, iconos, manifest) y los
 // assets con hash (CSS, WASM, runtime). Las llamadas a /api/* siempre van a la red.
 // También recibe Web Push (cuando hay HTTPS + suscripción) y abre/enfoca la app.
-const VERSION = "rehab-v3";
+const VERSION = "rehab-v4";
 const CORE = [
   "/",
   "/manifest.webmanifest",
@@ -36,6 +36,12 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   // Datos en vivo: sin caché.
   if (url.pathname.startsWith("/api/")) return;
+
+  // Scripts sin hash: siempre red primero (evita quedarse con un pwa.js viejo en el móvil).
+  if (url.pathname === "/pwa.js" || url.pathname === "/sw.js") {
+    event.respondWith(fetch(req).catch(() => caches.match(req)));
+    return;
+  }
 
   if (req.mode === "navigate") {
     event.respondWith(
