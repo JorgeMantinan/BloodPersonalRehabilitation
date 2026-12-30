@@ -139,6 +139,12 @@ test "http: render_response arma estado, cabeceras y cuerpo" {
     assert text.contains("Content-Type: application/json; charset=utf-8\r\n")
     assert text.contains("Content-Length: 11\r\n")
     assert text.contains("Cache-Control: no-store\r\n")
+    assert text.contains("X-Content-Type-Options: nosniff\r\n")
+    assert text.contains("Referrer-Policy: no-referrer\r\n")
+    assert text.contains("X-Frame-Options: DENY\r\n")
+    assert text.contains("Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n")
+    assert text.contains("Content-Security-Policy: default-src 'self';")
+    assert text.contains("frame-ancestors 'none'\r\n")
     assert text.contains("Connection: close\r\n\r\n")
     assert text.ends_with("{\"ok\":true}")
 
