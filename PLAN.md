@@ -75,6 +75,19 @@ Móvil (PWA en tu mano)              PC local
 | 5 — Issues | flash | $2–5 | ~5% |
 | **Total mes 1** | | **$17–42** | **~20–45%** |
 
+## Documentos de entrada (`data/`)
+
+- `data/` contiene los documentos reales del usuario: **guía de ejercicios cervicales
+  (C6, hombro, mano)** en PDF + `propuestas_de_chatgpt.txt`.
+- `data/` está en `.gitignore`: el agente puede **leer** los archivos pero **nunca
+  commitearlos ni subirlos**. Los buscadores (glob/grep) lo omiten por lo que hay que
+  referenciarlo explícitamente.
+- **Fuente de verdad para la Fase 1** (modelo de datos: ejercicios, series, rangos).
+- Al leer el PDF: si no es legible directamente, extraer el texto con una herramienta y
+  guardarlo en `data/txt/` (también ignorado por git).
+- Si algún día se necesita un archivo como fixture de test, se copia fuera de `data/`
+  a mano y se revisa antes de commitear.
+
 ## Modelo de trabajo: SEMIAUTOMÁTICO
 
 - Config en `opencode.jsonc`: principal **flash** (`opencode-go/deepseek-v4.1-flash`),
