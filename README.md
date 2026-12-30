@@ -46,7 +46,7 @@ Desde la raíz del repo:
 .\rehab\target\rehab-server.exe --port 8090
 ```
 
-Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--vapid-subject` (`mailto:rehab@localhost`), `--help`. Si reconstruyes, para antes el servidor (Windows bloquea el `.exe` en marcha).
+Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--vapid-subject` (`mailto:rehab@localhost`), `--help`. Si reconstruyes, para antes el servidor (Windows bloquea el `.exe` en marcha; `scripts\build-web.ps1` lo para solo si estaba corriendo).
 
 Al arrancar crea/migra `data/rehab.db` e importa la semilla personal (12 ejercicios + aviso de pausa cada 30 min). Muestra las URLs:
 
