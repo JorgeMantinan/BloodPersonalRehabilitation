@@ -1,0 +1,1010 @@
+﻿namespace rehab_ui
+
+// Modelo de la SPA (Blood puro -> wasm32). Espeja los DTO JSON de la API de
+// `rehab/api.blood`; aquí viven el estado, los mensajes, la validación de
+// formularios y el reducer `on`/`notify`, todo testeable en nativo.
+
+// --- DTOs de la API (mismos nombres de campo que rehab/api.blood) ---
+
+@derive(std.Json, Eq, Show)
+pub struct Session {
+    pub id: i64
+    pub day: str
+    pub started_at: i64
+    pub finished_at: Option<i64>
+    pub note: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Exercise {
+    pub slug: str
+    pub name: str
+    pub area: str
+    pub status: str
+    pub guidance: str
+    pub sets: u64
+    pub reps_min: u64
+    pub reps_max: u64
+    pub duration_min_s: u64
+    pub duration_max_s: u64
+    pub mobility_min_deg: Option<u16>
+    pub mobility_max_deg: Option<u16>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SetRow {
+    pub id: i64
+    pub session_id: i64
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64
+    pub hold_seconds: u64
+    pub mobility_deg: Option<u16>
+    pub pain_before: u8
+    pub pain_after: u8
+    pub recorded_at: i64
+    pub note: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Symptom {
+    pub id: i64
+    pub recorded_at: i64
+    pub pain_level: u8
+    pub pain_minutes: u64
+    pub swelling: Option<str>
+    pub task: str
+    pub tingling: bool
+    pub weakness: bool
+    pub note: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Reminder {
+    pub id: i64
+    pub title: str
+    pub kind: str
+    pub enabled: bool
+    pub exercise_slug: Option<str>
+    pub daily_at_minute: Option<u16>
+    pub every_minutes: Option<u16>
+    pub window_from: Option<u16>
+    pub window_to: Option<u16>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Upcoming {
+    pub reminder_id: i64
+    pub title: str
+    pub at_minute: u16
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DayStat {
+    pub day: str
+    pub sets: u64
+    pub pain_x10: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Progress {
+    pub days: Vec<DayStat>
+    pub total_sessions: u64
+    pub total_sets: u64
+    pub days_with_session: u64
+    pub active_days_last_14: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Overview {
+    pub today: str
+    pub now: i64
+    pub session: Option<Session>
+    pub exercises: Vec<Exercise>
+    pub records: Vec<SetRow>
+    pub symptoms: Vec<Symptom>
+    pub reminders: Vec<Reminder>
+    pub upcoming: Vec<Upcoming>
+    pub progress: Progress
+}
+
+// --- Cuerpos de petición (mismos campos que las Req del backend) ---
+
+@derive(std.Json)
+pub struct StartBody {
+    pub note: str
+}
+
+@derive(std.Json)
+pub struct RecordBody {
+    pub session_id: i64
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64
+    pub hold_seconds: u64
+    pub mobility_deg: Option<u16>
+    pub pain_before: u8
+    pub pain_after: u8
+    pub note: str
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct FinishBody {
+    pub session_id: i64
+}
+
+@derive(std.Json)
+pub struct SymptomBody {
+    pub pain_level: u8
+    pub pain_minutes: u64
+    pub swelling: Option<str>
+    pub task: str
+    pub tingling: bool
+    pub weakness: bool
+    pub note: str
+}
+
+@derive(std.Json)
+pub struct ReminderBody {
+    pub title: str
+    pub kind: str
+    pub exercise_slug: Option<str>
+    pub daily_at_minute: Option<u16>
+    pub every_minutes: Option<u16>
+    pub window_from: Option<u16>
+    pub window_to: Option<u16>
+    pub enabled: bool
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct ToggleBody {
+    pub id: i64
+    pub enabled: bool
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct IdBody {
+    pub id: i64
+}
+
+@derive(std.Json)
+pub struct ErrorBody {
+    pub error: str
+}
+
+// --- Estado de la interfaz ---
+
+@derive(Copy, Eq, Show)
+pub enum Tab {
+    Today
+    Exercises
+    Record
+    Progress
+    Reminders
+}
+
+@derive(Copy, Eq, Show)
+pub enum Pending {
+    None
+    Overview
+    Start
+    RecordForm
+    Finish
+    SymptomForm
+    ReminderForm
+    ReminderToggle
+    ReminderDelete
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Go(Tab)
+    Reload
+    DismissFlash
+    StartSession
+    FinishSession
+    PreselectExercise(u64)
+    RecSlug
+    RecSet
+    RecReps
+    RecHold
+    RecMobility
+    RecPainBefore
+    RecPainAfter
+    RecNote
+    SubmitRecord
+    SymPain
+    SymMinutes
+    SymSwelling
+    SymTask
+    SymTingling
+    SymWeakness
+    SymNote
+    SubmitSymptom
+    RemTitle
+    RemKind
+    RemMode
+    RemDaily
+    RemEvery
+    RemFrom
+    RemTo
+    RemSlug
+    SubmitReminder
+    ToggleReminder(i64, bool)
+    DeleteReminder(i64)
+}
+
+pub struct State {
+    pub tab: Tab
+    pub today: str
+    pub now: i64
+    pub session: Option<Session>
+    pub exercises: Vec<Exercise>
+    pub records: Vec<SetRow>
+    pub symptoms: Vec<Symptom>
+    pub reminders: Vec<Reminder>
+    pub upcoming: Vec<Upcoming>
+    pub progress: Progress
+    pub loaded: bool
+    pub busy: bool
+    pub load_error: str
+    pub action_error: str
+    pub flash: str
+    pub req_seq: u32
+    pub req_id: u32
+    pub pending: Pending
+    pub pending_flash: str
+    // Formulario de registro de serie
+    pub rec_slug: str
+    pub rec_set: str
+    pub rec_reps: str
+    pub rec_hold: str
+    pub rec_mobility: str
+    pub rec_pain_before: str
+    pub rec_pain_after: str
+    pub rec_note: str
+    pub rec_error: str
+    // Formulario de síntoma
+    pub sym_pain: str
+    pub sym_minutes: str
+    pub sym_swelling: str
+    pub sym_task: str
+    pub sym_tingling: bool
+    pub sym_weakness: bool
+    pub sym_note: str
+    pub sym_error: str
+    // Formulario de aviso
+    pub rem_title: str
+    pub rem_kind: str
+    pub rem_mode: str
+    pub rem_daily: str
+    pub rem_every: str
+    pub rem_from: str
+    pub rem_to: str
+    pub rem_slug: str
+    pub rem_error: str
+}
+
+pub fn initial_state() -> State {
+    State {
+        tab: .Today,
+        today: "",
+        now: 0i64,
+        session: .None,
+        exercises: [],
+        records: [],
+        symptoms: [],
+        reminders: [],
+        upcoming: [],
+        progress: Progress { days: [], total_sessions: 0, total_sets: 0, days_with_session: 0, active_days_last_14: 0 },
+        loaded: false,
+        busy: false,
+        load_error: "",
+        action_error: "",
+        flash: "",
+        req_seq: 0u32,
+        req_id: 0u32,
+        pending: .None,
+        pending_flash: "",
+        rec_slug: "",
+        rec_set: "1",
+        rec_reps: "",
+        rec_hold: "",
+        rec_mobility: "",
+        rec_pain_before: "0",
+        rec_pain_after: "0",
+        rec_note: "",
+        rec_error: "",
+        sym_pain: "0",
+        sym_minutes: "",
+        sym_swelling: "",
+        sym_task: "rest",
+        sym_tingling: false,
+        sym_weakness: false,
+        sym_note: "",
+        sym_error: "",
+        rem_title: "",
+        rem_kind: "pause",
+        rem_mode: "every",
+        rem_daily: "10:00",
+        rem_every: "30",
+        rem_from: "09:00",
+        rem_to: "18:00",
+        rem_slug: "",
+        rem_error: "",
+    }
+}
+
+// --- Consultas puras sobre el estado ---
+
+pub fn has_exercise(xs: [Exercise], slug: str) -> bool {
+    for e in xs {
+        if e.slug == slug {
+            return true
+        }
+    }
+    false
+}
+
+pub fn first_prescribable_slug(xs: [Exercise]) -> str {
+    for e in xs {
+        if e.status == "allowed" || e.status == "trial" {
+            return e.slug.clone()
+        }
+    }
+    ""
+}
+
+pub fn next_set_number(rows: [SetRow], slug: str) -> u64 {
+    let next: u64 = 1u64
+    for r in rows {
+        if r.exercise_slug == slug && r.set_number >= next {
+            next = r.set_number + 1u64
+        }
+    }
+    next
+}
+
+pub fn exercise_name(xs: [Exercise], slug: str) -> str {
+    for e in xs {
+        if e.slug == slug {
+            return e.name.clone()
+        }
+    }
+    slug.clone()
+}
+
+pub fn session_is_open(s: State) -> bool {
+    match s.session {
+        .Some(x) => x.finished_at.is_none()
+        .None => false
+    }
+}
+
+pub fn status_label(status: str) -> str {
+    match status {
+        "allowed" => "Permitido"
+        "trial" => "Probar"
+        "postpone" => "Posponer"
+        "avoid" => "Evitar"
+        _ => "?"
+    }
+}
+
+pub fn area_label(area: str) -> str {
+    match area {
+        "cervical" => "Cervical"
+        "hombro" => "Hombro"
+        "mano" => "Mano"
+        "core" => "Core"
+        "piernas" => "Piernas"
+        "general" => "General"
+        _ => area.clone()
+    }
+}
+
+pub fn task_label(task: str) -> str {
+    match task {
+        "keyboard" => "teclado"
+        "mouse" => "ratón"
+        "other" => "otras tareas"
+        _ => "descanso"
+    }
+}
+
+pub fn swelling_label(s: Option<str>) -> str {
+    match s {
+        .Some(x) => match x {
+            "more" => "hinchazón ↑"
+            "less" => "hinchazón ↓"
+            _ => "hinchazón ="
+        }
+        .None => ""
+    }
+}
+
+pub fn minute_label(m: u16) -> str {
+    let h = m.to_u64() / 60u64
+    let mm = m.to_u64() % 60u64
+    if mm < 10u64 {
+        "${h}:0${mm}"
+    } else {
+        "${h}:${mm}"
+    }
+}
+
+pub fn schedule_label(r: Reminder) -> str {
+    match r.daily_at_minute {
+        .Some(m) => "Cada día a las ${minute_label(m)}"
+        .None => {
+            let every = r.every_minutes ?? 0u16
+            let from = r.window_from ?? 0u16
+            let to = r.window_to ?? 0u16
+            "Cada ${every} min de ${minute_label(from)} a ${minute_label(to)}"
+        }
+    }
+}
+
+/// Texto corto de la dosis pautada (p. ej. "1 serie · 60–120 s").
+pub fn dose_label(e: Exercise) -> str {
+    if e.sets == 0u64 {
+        return "Según tolerancia"
+    }
+    let out = "${e.sets} serie"
+    if e.sets > 1u64 {
+        out.push("s")
+    }
+    if e.reps_max > 0u64 {
+        out.push(" · ")
+        if e.reps_min == e.reps_max {
+            out.push("${e.reps_max} reps")
+        } else {
+            out.push("${e.reps_min}–${e.reps_max} reps")
+        }
+    }
+    if e.duration_max_s > 0u64 {
+        out.push(" · ")
+        if e.duration_min_s == e.duration_max_s {
+            out.push("${e.duration_min_s} s")
+        } else {
+            out.push("${e.duration_min_s}–${e.duration_max_s} s")
+        }
+    }
+    out
+}
+
+pub fn dose_summary(r: SetRow) -> str {
+    let out = ""
+    if r.reps > 0u64 {
+        out.push("${r.reps} reps")
+    }
+    if r.hold_seconds > 0u64 {
+        if !out.is_empty() {
+            out.push(" · ")
+        }
+        out.push("${r.hold_seconds} s")
+    }
+    if r.mobility_deg is .Some(d) {
+        if !out.is_empty() {
+            out.push(" · ")
+        }
+        out.push("${d}°")
+    }
+    if out.is_empty() {
+        out.push("serie")
+    }
+    out
+}
+
+// --- Validación y serialización de formularios ---
+
+@derive(Eq, Show)
+pub struct RecordInput {
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64
+    pub hold_seconds: u64
+    pub mobility_deg: Option<u16>
+    pub pain_before: u8
+    pub pain_after: u8
+    pub note: str
+}
+
+@derive(Eq, Show)
+pub struct SymptomInput {
+    pub pain_level: u8
+    pub pain_minutes: u64
+    pub swelling: Option<str>
+    pub task: str
+    pub tingling: bool
+    pub weakness: bool
+    pub note: str
+}
+
+@derive(Eq, Show)
+pub struct ReminderInput {
+    pub title: str
+    pub kind: str
+    pub exercise_slug: Option<str>
+    pub daily_at_minute: Option<u16>
+    pub every_minutes: Option<u16>
+    pub window_from: Option<u16>
+    pub window_to: Option<u16>
+}
+
+/// Texto vacío -> 0; si no está vacío, entero sin signo o None si es inválido.
+pub fn parse_blank_zero(text: str) -> Option<u64> {
+    let t = text.trim()
+    if t.is_empty() {
+        return .Some(0u64)
+    }
+    let parsed = std.num.parse_u64(t) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(parsed)
+}
+
+/// "HH:MM" (00:00–23:59) -> minutos del día.
+pub fn parse_hhmm(text: str) -> Option<u16> {
+    let parts = text.trim().split(":")
+    if parts.len() != 2u64 {
+        return .None
+    }
+    let hh = std.num.parse_u64(parts[0].trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    let mm = std.num.parse_u64(parts[1].trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if hh > 23u64 || mm > 59u64 {
+        return .None
+    }
+    .Some((hh * 60u64 + mm).to_u16())
+}
+
+pub fn parse_record_input(s: State) -> Result<RecordInput, str> {
+    if s.session.is_none() {
+        return .Err("Empieza la sesión de hoy antes de registrar series.")
+    }
+    if s.rec_slug.is_empty() {
+        return .Err("Elige un ejercicio.")
+    }
+    let .Some(set_number) = parse_blank_zero(s.rec_set) else {
+        return .Err("Número de serie inválido.")
+    }
+    if set_number == 0u64 {
+        return .Err("La serie empieza en 1.")
+    }
+    let .Some(reps) = parse_blank_zero(s.rec_reps) else {
+        return .Err("Repeticiones inválidas.")
+    }
+    let .Some(hold) = parse_blank_zero(s.rec_hold) else {
+        return .Err("Segundos inválidos.")
+    }
+    let mobility: Option<u16> = if s.rec_mobility.trim().is_empty() {
+        .None
+    } else {
+        let .Some(deg) = parse_blank_zero(s.rec_mobility) else {
+            return .Err("Grados de movilidad inválidos.")
+        }
+        if deg > 180u64 {
+            return .Err("Los grados de movilidad van de 0 a 180.")
+        }
+        .Some(deg.to_u16())
+    }
+    let .Some(pb) = parse_blank_zero(s.rec_pain_before) else {
+        return .Err("Dolor antes inválido.")
+    }
+    let .Some(pa) = parse_blank_zero(s.rec_pain_after) else {
+        return .Err("Dolor después inválido.")
+    }
+    if pb > 10u64 || pa > 10u64 {
+        return .Err("El dolor va de 0 a 10.")
+    }
+    .Ok(RecordInput {
+        exercise_slug: s.rec_slug.clone(),
+        set_number,
+        reps,
+        hold_seconds: hold,
+        mobility_deg: mobility,
+        pain_before: pb.to_u8(),
+        pain_after: pa.to_u8(),
+        note: s.rec_note.trim().clone(),
+    })
+}
+
+pub fn parse_symptom_input(s: State) -> Result<SymptomInput, str> {
+    let .Some(pain) = parse_blank_zero(s.sym_pain) else {
+        return .Err("Nivel de dolor inválido.")
+    }
+    if pain > 10u64 {
+        return .Err("El dolor va de 0 a 10.")
+    }
+    let .Some(minutes) = parse_blank_zero(s.sym_minutes) else {
+        return .Err("Minutos inválidos.")
+    }
+    let swelling: Option<str> = if s.sym_swelling.is_empty() {
+        .None
+    } else if s.sym_swelling == "unchanged" || s.sym_swelling == "more" || s.sym_swelling == "less" {
+        .Some(s.sym_swelling.clone())
+    } else {
+        return .Err("Cambio de hinchazón inválido.")
+    }
+    let task = s.sym_task.clone()
+    if task != "keyboard" && task != "mouse" && task != "other" && task != "rest" {
+        return .Err("Tarea inválida.")
+    }
+    .Ok(SymptomInput {
+        pain_level: pain.to_u8(),
+        pain_minutes: minutes,
+        swelling,
+        task,
+        tingling: s.sym_tingling,
+        weakness: s.sym_weakness,
+        note: s.sym_note.trim().clone(),
+    })
+}
+
+pub fn parse_reminder_input(s: State) -> Result<ReminderInput, str> {
+    let title = s.rem_title.trim()
+    if title.is_empty() {
+        return .Err("Ponle un título al aviso.")
+    }
+    let kind = s.rem_kind.clone()
+    if kind != "pause" && kind != "exercise" {
+        return .Err("Tipo de aviso inválido.")
+    }
+    let exercise_slug: Option<str> = if kind == "exercise" {
+        if s.rem_slug.is_empty() {
+            return .Err("Elige el ejercicio del aviso.")
+        }
+        .Some(s.rem_slug.clone())
+    } else {
+        .None
+    }
+    if s.rem_mode == "daily" {
+        let .Some(at) = parse_hhmm(s.rem_daily) else {
+            return .Err("Hora inválida: usa HH:MM (por ejemplo 10:00).")
+        }
+        return .Ok(ReminderInput {
+            title: title.clone(),
+            kind,
+            exercise_slug,
+            daily_at_minute: .Some(at),
+            every_minutes: .None,
+            window_from: .None,
+            window_to: .None,
+        })
+    }
+    if s.rem_mode != "every" {
+        return .Err("Modo de aviso inválido.")
+    }
+    let .Some(every) = parse_blank_zero(s.rem_every) else {
+        return .Err("Minutos del intervalo inválidos.")
+    }
+    if every == 0u64 || every > 1440u64 {
+        return .Err("El intervalo va de 1 a 1440 minutos.")
+    }
+    let .Some(from) = parse_hhmm(s.rem_from) else {
+        return .Err("Hora de inicio inválida: usa HH:MM.")
+    }
+    let .Some(to) = parse_hhmm(s.rem_to) else {
+        return .Err("Hora de fin inválida: usa HH:MM.")
+    }
+    if from >= to {
+        return .Err("La hora de fin debe ser posterior a la de inicio.")
+    }
+    .Ok(ReminderInput {
+        title: title.clone(),
+        kind,
+        exercise_slug,
+        daily_at_minute: .None,
+        every_minutes: .Some(every.to_u16()),
+        window_from: .Some(from),
+        window_to: .Some(to),
+    })
+}
+
+pub fn record_body(session_id: i64, move input: RecordInput) -> str {
+    std.json.encode(RecordBody {
+        session_id,
+        exercise_slug: input.exercise_slug,
+        set_number: input.set_number,
+        reps: input.reps,
+        hold_seconds: input.hold_seconds,
+        mobility_deg: input.mobility_deg,
+        pain_before: input.pain_before,
+        pain_after: input.pain_after,
+        note: input.note,
+    })
+}
+
+pub fn symptom_body(move input: SymptomInput) -> str {
+    std.json.encode(SymptomBody {
+        pain_level: input.pain_level,
+        pain_minutes: input.pain_minutes,
+        swelling: input.swelling,
+        task: input.task,
+        tingling: input.tingling,
+        weakness: input.weakness,
+        note: input.note,
+    })
+}
+
+pub fn reminder_body(move input: ReminderInput) -> str {
+    std.json.encode(ReminderBody {
+        title: input.title,
+        kind: input.kind,
+        exercise_slug: input.exercise_slug,
+        daily_at_minute: input.daily_at_minute,
+        every_minutes: input.every_minutes,
+        window_from: input.window_from,
+        window_to: input.window_to,
+        enabled: true,
+    })
+}
+
+pub fn error_message(body: str, status: u32) -> str {
+    if !body.is_empty() {
+        let parsed = try { std.json.decode<ErrorBody>(body)? }
+        match parsed {
+            .Ok(e) => {
+                if !e.error.is_empty() {
+                    return e.error
+                }
+            }
+            .Err(_) => ()
+        }
+    }
+    if status == 0u32 {
+        "Error desconocido."
+    } else {
+        "Error del servidor ($status)."
+    }
+}
+
+// --- Aplicar el resumen recibido ---
+
+pub fn apply_overview(mut s: State, move ov: Overview) {
+    s.today = ov.today
+    s.now = ov.now
+    s.session = ov.session
+    s.exercises = ov.exercises
+    s.records = ov.records
+    s.symptoms = ov.symptoms
+    s.reminders = ov.reminders
+    s.upcoming = ov.upcoming
+    s.progress = ov.progress
+    s.loaded = true
+    s.load_error = ""
+    s.action_error = ""
+    if s.rec_slug.is_empty() || !has_exercise(s.exercises.view_of(), s.rec_slug) {
+        s.rec_slug = first_prescribable_slug(s.exercises.view_of())
+    }
+    let next = next_set_number(s.records.view_of(), s.rec_slug)
+    s.rec_set = "$next"
+    if s.rem_slug.is_empty() || !has_exercise(s.exercises.view_of(), s.rem_slug) {
+        s.rem_slug = first_prescribable_slug(s.exercises.view_of())
+    }
+}
+
+pub fn after_success(mut s: State, pending: Pending) {
+    match pending {
+        .RecordForm => {
+            s.rec_reps = ""
+            s.rec_hold = ""
+            s.rec_mobility = ""
+            s.rec_note = ""
+            s.rec_error = ""
+            s.rec_pain_before = s.rec_pain_after.clone()
+        }
+        .SymptomForm => {
+            s.sym_pain = "0"
+            s.sym_minutes = ""
+            s.sym_swelling = ""
+            s.sym_task = "rest"
+            s.sym_tingling = false
+            s.sym_weakness = false
+            s.sym_note = ""
+            s.sym_error = ""
+        }
+        .ReminderForm => {
+            s.rem_title = ""
+            s.rem_error = ""
+        }
+        _ => ()
+    }
+}
+
+// --- Efectos: peticiones al backend ---
+
+pub fn begin_request(mut s: State, mut cmds: web.Cmds<Msg>, pending: Pending, flash: str) -> bool {
+    if s.busy {
+        return false
+    }
+    s.req_seq += 1u32
+    s.req_id = s.req_seq
+    s.pending = pending
+    s.pending_flash = flash.clone()
+    s.busy = true
+    true
+}
+
+pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
+    cmds.set_title("Rehab")
+    s.tab = .Today
+    if !s.loaded {
+        if begin_request(mut s, mut cmds, .Overview, "") {
+            cmds.fetch_get(s.req_id, "/api/overview")
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match msg {
+        .Go(tab) => {
+            s.tab = tab
+            s.action_error = ""
+        }
+        .Reload => {
+            s.load_error = ""
+            if begin_request(mut s, mut cmds, .Overview, "") {
+                cmds.fetch_get(s.req_id, "/api/overview")
+            }
+        }
+        .DismissFlash => s.flash = ""
+        .StartSession => {
+            if begin_request(mut s, mut cmds, .Start, "Sesión de hoy lista.") {
+                cmds.fetch_req(s.req_id, "POST", "/api/session/start", std.json.encode(StartBody { note: "" }))
+            }
+        }
+        .FinishSession => {
+            let .Some(sess) = s.session else {
+                s.action_error = "No hay sesión que cerrar."
+                return true
+            }
+            if begin_request(mut s, mut cmds, .Finish, "Sesión cerrada.") {
+                cmds.fetch_req(s.req_id, "POST", "/api/session/finish", std.json.encode(FinishBody { session_id: sess.id }))
+            }
+        }
+        .PreselectExercise(index) => {
+            if index < s.exercises.len() {
+                s.rec_slug = s.exercises[index].slug.clone()
+                s.rec_error = ""
+                s.tab = .Record
+                let next = next_set_number(s.records.view_of(), s.rec_slug)
+                s.rec_set = "$next"
+            }
+        }
+        .RecSlug => {
+            if has_exercise(s.exercises.view_of(), ev.value) {
+                s.rec_slug = ev.value.clone()
+                let next = next_set_number(s.records.view_of(), s.rec_slug)
+                s.rec_set = "$next"
+            }
+        }
+        .RecSet => s.rec_set = ev.value.clone()
+        .RecReps => s.rec_reps = ev.value.clone()
+        .RecHold => s.rec_hold = ev.value.clone()
+        .RecMobility => s.rec_mobility = ev.value.clone()
+        .RecPainBefore => s.rec_pain_before = ev.value.clone()
+        .RecPainAfter => s.rec_pain_after = ev.value.clone()
+        .RecNote => s.rec_note = ev.value.clone()
+        .SubmitRecord => {
+            match parse_record_input(s) {
+                .Err(e) => s.rec_error = e
+                .Ok(input) => {
+                    let .Some(sess) = s.session else {
+                        s.rec_error = "Empieza la sesión de hoy antes de registrar series."
+                        return true
+                    }
+                    let body = record_body(sess.id, move input)
+                    if begin_request(mut s, mut cmds, .RecordForm, "Serie registrada.") {
+                        s.rec_error = ""
+                        cmds.fetch_req(s.req_id, "POST", "/api/records", body)
+                    }
+                }
+            }
+        }
+        .SymPain => s.sym_pain = ev.value.clone()
+        .SymMinutes => s.sym_minutes = ev.value.clone()
+        .SymSwelling => s.sym_swelling = ev.value.clone()
+        .SymTask => s.sym_task = ev.value.clone()
+        .SymTingling => s.sym_tingling = ev.value == "1"
+        .SymWeakness => s.sym_weakness = ev.value == "1"
+        .SymNote => s.sym_note = ev.value.clone()
+        .SubmitSymptom => {
+            match parse_symptom_input(s) {
+                .Err(e) => s.sym_error = e
+                .Ok(input) => {
+                    let body = symptom_body(move input)
+                    if begin_request(mut s, mut cmds, .SymptomForm, "Síntoma anotado.") {
+                        s.sym_error = ""
+                        cmds.fetch_req(s.req_id, "POST", "/api/symptoms", body)
+                    }
+                }
+            }
+        }
+        .RemTitle => s.rem_title = ev.value.clone()
+        .RemKind => s.rem_kind = ev.value.clone()
+        .RemMode => s.rem_mode = ev.value.clone()
+        .RemDaily => s.rem_daily = ev.value.clone()
+        .RemEvery => s.rem_every = ev.value.clone()
+        .RemFrom => s.rem_from = ev.value.clone()
+        .RemTo => s.rem_to = ev.value.clone()
+        .RemSlug => s.rem_slug = ev.value.clone()
+        .SubmitReminder => {
+            match parse_reminder_input(s) {
+                .Err(e) => s.rem_error = e
+                .Ok(input) => {
+                    let body = reminder_body(move input)
+                    if begin_request(mut s, mut cmds, .ReminderForm, "Aviso creado.") {
+                        s.rem_error = ""
+                        cmds.fetch_req(s.req_id, "POST", "/api/reminders", body)
+                    }
+                }
+            }
+        }
+        .ToggleReminder(id, enabled) => {
+            if begin_request(mut s, mut cmds, .ReminderToggle, "Aviso actualizado.") {
+                cmds.fetch_req(s.req_id, "POST", "/api/reminders/toggle", std.json.encode(ToggleBody { id, enabled }))
+            }
+        }
+        .DeleteReminder(id) => {
+            if begin_request(mut s, mut cmds, .ReminderDelete, "Aviso borrado.") {
+                cmds.fetch_req(s.req_id, "POST", "/api/reminders/delete", std.json.encode(IdBody { id }))
+            }
+        }
+    }
+    true
+}
+
+pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool {
+    match ev {
+        .FetchOk(id, reply) if id == s.req_id => {
+            s.busy = false
+            if reply.status == 200u32 {
+                let decoded = try { std.json.decode<Overview>(reply.body)? }
+                match decoded {
+                    .Ok(ov) => {
+                        let pending = s.pending
+                        let flash = s.pending_flash.clone()
+                        apply_overview(mut s, move ov)
+                        s.flash = flash
+                        after_success(mut s, pending)
+                    }
+                    .Err(_) => {
+                        s.action_error = "Respuesta del servidor ilegible."
+                    }
+                }
+            } else {
+                let message = error_message(reply.body, reply.status)
+                match s.pending {
+                    .RecordForm => s.rec_error = message
+                    .SymptomForm => s.sym_error = message
+                    .ReminderForm => s.rem_error = message
+                    _ => s.action_error = message
+                }
+            }
+            s.pending = .None
+            s.pending_flash = ""
+            true
+        }
+        .FetchErr(id, why) if id == s.req_id => {
+            s.busy = false
+            s.pending = .None
+            s.pending_flash = ""
+            let message = "Sin conexión con el servidor: ${why}"
+            if !s.loaded {
+                s.load_error = message
+            } else {
+                s.action_error = message
+            }
+            true
+        }
+        _ => false,
+    }
+}

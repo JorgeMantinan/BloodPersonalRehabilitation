@@ -1,0 +1,321 @@
+﻿namespace rehab_ui
+
+// Tests nativos (blood test) de la lógica de la SPA: decodificación del JSON
+// de la API, validación de formularios, reducer/notify y render de vistas.
+
+priv const OVERVIEW_EMPTY: str = """
+{
+  "today": "2026-12-30",
+  "now": 1767139200,
+  "session": null,
+  "exercises": [
+    {"slug":"press-militar","name":"Press militar","area":"hombro","status":"avoid","guidance":"Evitar de momento","sets":0,"reps_min":0,"reps_max":0,"duration_min_s":0,"duration_max_s":0,"mobility_min_deg":null,"mobility_max_deg":null},
+    {"slug":"respiracion","name":"Respiración tranquila","area":"general","status":"allowed","guidance":"1–2 minutos","sets":1,"reps_min":0,"reps_max":0,"duration_min_s":60,"duration_max_s":120,"mobility_min_deg":null,"mobility_max_deg":null}
+  ],
+  "records": [],
+  "symptoms": [],
+  "reminders": [{"id":1,"title":"Pausa","kind":"pause","enabled":true,"exercise_slug":null,"daily_at_minute":null,"every_minutes":20,"window_from":540,"window_to":1080}],
+  "upcoming": [{"reminder_id":1,"title":"Pausa","at_minute":540}],
+  "progress": {
+    "days": [
+      {"day":"2026-12-29","sets":2,"pain_x10":30},
+      {"day":"2026-12-30","sets":0,"pain_x10":-1}
+    ],
+    "total_sessions": 1, "total_sets": 2, "days_with_session": 1, "active_days_last_14": 1
+  }
+}
+"""
+
+priv const OVERVIEW_WITH_SESSION: str = """
+{
+  "today": "2026-12-30",
+  "now": 1767139200,
+  "session": {"id":7,"day":"2026-12-30","started_at":1767139200,"finished_at":null,"note":""},
+  "exercises": [
+    {"slug":"respiracion","name":"Respiración tranquila","area":"general","status":"allowed","guidance":"1–2 minutos","sets":1,"reps_min":0,"reps_max":0,"duration_min_s":60,"duration_max_s":120,"mobility_min_deg":null,"mobility_max_deg":null}
+  ],
+  "records": [
+    {"id":1,"session_id":7,"exercise_slug":"respiracion","set_number":1,"reps":0,"hold_seconds":90,"mobility_deg":null,"pain_before":2,"pain_after":1,"recorded_at":1767139260,"note":"cómodo"}
+  ],
+  "symptoms": [{"id":1,"recorded_at":1767139300,"pain_level":5,"pain_minutes":90,"swelling":"more","task":"mouse","tingling":true,"weakness":false,"note":"tras el ratón"}],
+  "reminders": [],
+  "upcoming": [],
+  "progress": {"days": [], "total_sessions": 1, "total_sets": 1, "days_with_session": 1, "active_days_last_14": 1}
+}
+"""
+
+priv fn load_state(json: str) -> State {
+    let s = initial_state()
+    let ov = std.json.decode<Overview>(json) catch {
+        std.json.Bad { .. } => return s,
+    }
+    apply_overview(mut s, move ov)
+    s
+}
+
+test "ui: decodifica el Overview de la API y elige ejercicio por defecto" {
+    let s = initial_state()
+    assert !s.loaded && s.tab == .Today && s.rec_set == "1"
+    let ov = std.json.decode<Overview>(OVERVIEW_EMPTY)?
+    apply_overview(mut s, move ov)
+    assert s.loaded && s.today == "2026-12-30" && s.now == 1767139200i64
+    assert s.session.is_none() && s.exercises.len() == 2u64
+    assert s.reminders.len() == 1u64 && s.upcoming.len() == 1u64 && s.upcoming[0].at_minute == 540
+    assert s.progress.days.len() == 2u64 && s.progress.total_sets == 2u64
+    // El primero prescribible (no "avoid") es respiracion; la serie sugerida es 1.
+    assert s.rec_slug == "respiracion" && s.rem_slug == "respiracion" && s.rec_set == "1"
+
+    // Con una serie ya registrada, la siguiente sugerida es 2 y se conserva la selección.
+    let s2 = load_state(OVERVIEW_WITH_SESSION)
+    assert s2.session.is_some() && session_is_open(s2)
+    let .Some(sess) = s2.session else { assert false; return }
+    assert sess.id == 7i64 && s2.records.len() == 1u64 && s2.rec_set == "2"
+    assert exercise_name(s2.exercises.view_of(), "respiracion") == "Respiración tranquila"
+    assert exercise_name(s2.exercises.view_of(), "otro") == "otro"
+    assert next_set_number(s2.records.view_of(), "respiracion") == 2u64
+    assert next_set_number(s2.records.view_of(), "caminar") == 1u64
+}
+
+test "ui: helpers de presentación" {
+    assert minute_label(0u16) == "0:00"
+    assert minute_label(540u16) == "9:00"
+    assert minute_label(605u16) == "10:05"
+    assert minute_label(1439u16) == "23:59"
+    assert status_label("allowed") == "Permitido" && status_label("trial") == "Probar"
+    assert status_label("postpone") == "Posponer" && status_label("avoid") == "Evitar"
+    assert area_label("general") == "General" && area_label("raro") == "raro"
+    assert task_label("mouse") == "ratón" && task_label("rest") == "descanso"
+    assert swelling_label(.Some("more")) == "hinchazón ↑" && swelling_label(.None) == ""
+
+    let breathing = Exercise {
+        slug: "respiracion", name: "Respiración", area: "general", status: "allowed", guidance: "1–2 min",
+        sets: 1, reps_min: 0, reps_max: 0, duration_min_s: 60, duration_max_s: 120,
+        mobility_min_deg: .None, mobility_max_deg: .None,
+    }
+    assert dose_label(breathing) == "1 serie · 60–120 s"
+    let reps = Exercise {
+        slug: "sentarse", name: "Sentarse y levantarse", area: "piernas", status: "trial", guidance: "",
+        sets: 1, reps_min: 8, reps_max: 8, duration_min_s: 0, duration_max_s: 0,
+        mobility_min_deg: .Some(0), mobility_max_deg: .Some(90),
+    }
+    assert dose_label(reps) == "1 serie · 8 reps"
+    let free = Exercise {
+        slug: "caminar", name: "Caminar", area: "general", status: "allowed", guidance: "",
+        sets: 0, reps_min: 0, reps_max: 0, duration_min_s: 0, duration_max_s: 0,
+        mobility_min_deg: .None, mobility_max_deg: .None,
+    }
+    assert dose_label(free) == "Según tolerancia"
+
+    let row = SetRow {
+        id: 1, session_id: 1, exercise_slug: "respiracion", set_number: 1,
+        reps: 8, hold_seconds: 30, mobility_deg: .Some(45),
+        pain_before: 2, pain_after: 1, recorded_at: 0, note: "",
+    }
+    assert dose_summary(row) == "8 reps · 30 s · 45°"
+    let row0 = SetRow { id: 2, session_id: 1, exercise_slug: "x", set_number: 1, reps: 0, hold_seconds: 0, mobility_deg: .None, pain_before: 0, pain_after: 0, recorded_at: 0, note: "" }
+    assert dose_summary(row0) == "serie"
+
+    let r = Reminder { id: 1, title: "Pausa", kind: "pause", enabled: true, exercise_slug: .None, daily_at_minute: .None, every_minutes: .Some(20), window_from: .Some(540), window_to: .Some(1080) }
+    assert schedule_label(r) == "Cada 20 min de 9:00 a 18:00"
+    let d = Reminder { id: 2, title: "Caminar", kind: "exercise", enabled: true, exercise_slug: .Some("caminar"), daily_at_minute: .Some(600), every_minutes: .None, window_from: .None, window_to: .None }
+    assert schedule_label(d) == "Cada día a las 10:00"
+}
+
+test "ui: parseo de formularios (válidos e inválidos)" {
+    assert parse_blank_zero("") == .Some(0u64)
+    assert parse_blank_zero(" 12 ") == .Some(12u64)
+    assert parse_blank_zero("abc") == .None
+    assert parse_blank_zero("-3") == .None
+    assert parse_hhmm("09:05") == .Some(545u16)
+    assert parse_hhmm("23:59") == .Some(1439u16)
+    assert parse_hhmm("24:00") == .None
+    assert parse_hhmm("9") == .None
+    assert parse_hhmm("aa:bb") == .None
+
+    let s = initial_state()
+    assert parse_record_input(s) is .Err { .. }
+
+    let s1 = load_state(OVERVIEW_WITH_SESSION)
+    assert s1.rec_slug == "respiracion" && s1.session.is_some()
+    // Válido con valores por defecto (dolor 0, reps 0).
+    let .Ok(inp) = parse_record_input(s1) else { assert false; return }
+    assert inp.exercise_slug == "respiracion" && inp.set_number == 2u64 && inp.reps == 0u64
+    assert inp.hold_seconds == 0u64 && inp.mobility_deg.is_none() && inp.pain_before == 0 && inp.pain_after == 0
+
+    let bad_set = State { rec_set: "0", ..s1.clone() }
+    assert parse_record_input(bad_set) is .Err { .. }
+    let bad_mob = State { rec_mobility: "181", ..s1.clone() }
+    assert parse_record_input(bad_mob) is .Err { .. }
+    let bad_pain = State { rec_pain_after: "11", ..s1.clone() }
+    assert parse_record_input(bad_pain) is .Err { .. }
+    let good_mob = State { rec_mobility: "45", rec_reps: "8", rec_hold: "", rec_pain_before: "2", rec_pain_after: "3", rec_note: "  bien  ", ..s1.clone() }
+    let .Ok(inp2) = parse_record_input(good_mob) else { assert false; return }
+    assert inp2.reps == 8u64 && inp2.mobility_deg == .Some(45) && inp2.pain_before == 2 && inp2.pain_after == 3 && inp2.note == "bien"
+
+    // Síntomas.
+    let sym_ok = State { sym_pain: "5", sym_minutes: "90", sym_swelling: "more", sym_task: "mouse", sym_tingling: true, ..s.clone() }
+    let .Ok(sym) = parse_symptom_input(sym_ok) else { assert false; return }
+    assert sym.pain_level == 5 && sym.pain_minutes == 90u64 && sym.swelling == .Some("more") && sym.task == "mouse" && sym.tingling && !sym.weakness
+    assert (parse_symptom_input(State { sym_pain: "11", ..s.clone() })) is .Err { .. }
+    assert (parse_symptom_input(State { sym_pain: "3", sym_task: "teclado", ..s.clone() })) is .Err { .. }
+
+    // Avisos.
+    let rem_daily = State { rem_title: "Caminar", rem_kind: "exercise", rem_mode: "daily", rem_slug: "respiracion", rem_daily: "10:30", ..s.clone() }
+    let .Ok(rd) = parse_reminder_input(rem_daily) else { assert false; return }
+    assert rd.daily_at_minute == .Some(630u16) && rd.every_minutes.is_none() && rd.exercise_slug == .Some("respiracion") && rd.kind == "exercise"
+    let rem_every = State { rem_title: "Pausa", rem_kind: "pause", rem_mode: "every", rem_every: "20", rem_from: "09:00", rem_to: "18:00", ..s.clone() }
+    let .Ok(re) = parse_reminder_input(rem_every) else { assert false; return }
+    assert re.every_minutes == .Some(20u16) && re.window_from == .Some(540u16) && re.window_to == .Some(1080u16) && re.exercise_slug.is_none() && re.daily_at_minute.is_none()
+    assert (parse_reminder_input(State { rem_title: "  ", ..s.clone() })) is .Err { .. }
+    assert (parse_reminder_input(State { rem_kind: "exercise", rem_mode: "daily", rem_slug: "", ..s.clone() })) is .Err { .. }
+    assert (parse_reminder_input(State { rem_mode: "every", rem_every: "0", ..s.clone() })) is .Err { .. }
+    assert (parse_reminder_input(State { rem_mode: "every", rem_from: "18:00", rem_to: "09:00", ..s.clone() })) is .Err { .. }
+    assert (parse_reminder_input(State { rem_mode: "daily", rem_daily: "25:99", ..s.clone() })) is .Err { .. }
+}
+
+test "ui: reducer on y notify con peticiones simuladas" {
+    let s = load_state(OVERVIEW_WITH_SESSION)
+    let cmds = web.Cmds.new<Msg>()
+    // Editar campos de texto.
+    let _ = on(mut s, .RecReps, web.Event.text(web.EVENT_INPUT, "8"), mut cmds)
+    assert s.rec_reps == "8"
+    let _ = on(mut s, .RecMobility, web.Event.text(web.EVENT_INPUT, "45"), mut cmds)
+    let _ = on(mut s, .RecPainAfter, web.Event.text(web.EVENT_INPUT, "3"), mut cmds)
+    assert s.rec_mobility == "45" && s.rec_pain_after == "3"
+
+    // Go / DismissFlash / preselección por índice.
+    let _ = on(mut s, .Go(.Exercises), web.Event.empty(), mut cmds)
+    assert s.tab == .Exercises
+    let _ = on(mut s, .PreselectExercise(0u64), web.Event.empty(), mut cmds)
+    assert s.tab == .Record && s.rec_slug == "respiracion" && s.rec_set == "2"
+    let _ = on(mut s, .PreselectExercise(99u64), web.Event.empty(), mut cmds)
+    assert s.rec_slug == "respiracion"
+
+    // Enviar serie: encola una petición POST y marca busy/pending.
+    let _ = on(mut s, .SubmitRecord, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .RecordForm && cmds.host.len() == 1u64 && s.req_id == 1u32
+    // Mientras hay una petición en vuelo, otra se ignora.
+    let _ = on(mut s, .Reload, web.Event.empty(), mut cmds)
+    assert s.req_id == 1u32 && cmds.host.len() == 1u64
+
+    // Llega la respuesta 200 con el resumen actualizado (ahora con 2 series).
+    let next_json = "{\"today\":\"2026-12-30\",\"now\":1767139200,\"session\":{\"id\":7,\"day\":\"2026-12-30\",\"started_at\":1767139200,\"finished_at\":null,\"note\":\"\"},\"exercises\":[{\"slug\":\"respiracion\",\"name\":\"Respiración tranquila\",\"area\":\"general\",\"status\":\"allowed\",\"guidance\":\"\",\"sets\":1,\"reps_min\":0,\"reps_max\":0,\"duration_min_s\":60,\"duration_max_s\":120,\"mobility_min_deg\":null,\"mobility_max_deg\":null}],\"records\":[{\"id\":1,\"session_id\":7,\"exercise_slug\":\"respiracion\",\"set_number\":1,\"reps\":0,\"hold_seconds\":90,\"mobility_deg\":null,\"pain_before\":2,\"pain_after\":1,\"recorded_at\":1767139260,\"note\":\"\"},{\"id\":2,\"session_id\":7,\"exercise_slug\":\"respiracion\",\"set_number\":2,\"reps\":8,\"hold_seconds\":0,\"mobility_deg\":45,\"pain_before\":1,\"pain_after\":3,\"recorded_at\":1767139320,\"note\":\"\"}],\"symptoms\":[],\"reminders\":[],\"upcoming\":[],\"progress\":{\"days\":[],\"total_sessions\":1,\"total_sets\":2,\"days_with_session\":1,\"active_days_last_14\":1}}"
+    let reply = web.HostEvent.FetchOk(1u32, web.FetchReply { status: 200u32, body: next_json })
+    let _ = notify(mut s, reply, mut cmds)
+    assert !s.busy && s.pending == .None && s.flash == "Serie registrada."
+    assert s.records.len() == 2u64 && s.rec_set == "3" && s.rec_reps == "" && s.rec_mobility == ""
+    // El dolor de después pasa a ser el "antes" de la siguiente serie.
+    assert s.rec_pain_before == "3" && s.rec_pain_after == "3"
+
+    // Error 400 del servidor: va al error del formulario y no pisa los datos.
+    let _ = on(mut s, .RecReps, web.Event.text(web.EVENT_INPUT, "5"), mut cmds)
+    let _ = on(mut s, .SubmitRecord, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .RecordForm
+    let err = web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 400u32, body: "{\"error\":\"esa serie ya está registrada\"}" })
+    let _ = notify(mut s, err, mut cmds)
+    assert !s.busy && s.rec_error == "esa serie ya está registrada" && s.rec_reps == "5" && s.records.len() == 2u64
+
+    // Fallo de red: mensaje de acción, sin perder el estado cargado.
+    let _ = on(mut s, .SubmitSymptom, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .SymptomForm
+    let fail = web.HostEvent.FetchErr(s.req_id, "network down")
+    let _ = notify(mut s, fail, mut cmds)
+    assert !s.busy && s.action_error.contains("network down") && s.loaded
+    assert !notify(mut s, web.HostEvent.Timeout(999u32), mut cmds)
+}
+
+test "ui: acciones de sesión, avisos y síntomas generan su petición" {
+    // Sin sesión: StartSession manda POST /api/session/start.
+    let s = load_state(OVERVIEW_EMPTY)
+    let cmds = web.Cmds.new<Msg>()
+    let _ = on(mut s, .StartSession, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .Start && cmds.host.len() == 1u64
+    // Cancelar sesión inexistente: error local sin petición.
+    let s2 = load_state(OVERVIEW_EMPTY)
+    let cmds2 = web.Cmds.new<Msg>()
+    let _ = on(mut s2, .FinishSession, web.Event.empty(), mut cmds2)
+    assert !s2.busy && s2.action_error.contains("sesión") && cmds2.host.len() == 0u64
+
+    // Con sesión: Toggle y Delete de avisos, y SubmitSymptom.
+    let s3 = load_state(OVERVIEW_WITH_SESSION)
+    let cmds3 = web.Cmds.new<Msg>()
+    let _ = on(mut s3, .ToggleReminder(4i64, false), web.Event.empty(), mut cmds3)
+    assert s3.busy && s3.pending == .ReminderToggle && cmds3.host.len() == 1u64
+    let _ = notify(mut s3, web.HostEvent.FetchErr(s3.req_id, "x"), mut cmds3)
+    let _ = on(mut s3, .DeleteReminder(4i64), web.Event.empty(), mut cmds3)
+    assert s3.busy && s3.pending == .ReminderDelete
+    let _ = notify(mut s3, web.HostEvent.FetchErr(s3.req_id, "x"), mut cmds3)
+    let _ = on(mut s3, .SymPain, web.Event.text(web.EVENT_INPUT, "6"), mut cmds3)
+    let _ = on(mut s3, .SymTask, web.Event.text(web.EVENT_CHANGE, "keyboard"), mut cmds3)
+    let _ = on(mut s3, .SymTingling, web.Event.text(web.EVENT_CHANGE, "1"), mut cmds3)
+    assert s3.sym_pain == "6" && s3.sym_task == "keyboard" && s3.sym_tingling
+    let _ = on(mut s3, .SubmitSymptom, web.Event.empty(), mut cmds3)
+    assert s3.busy && s3.pending == .SymptomForm && s3.sym_error == ""
+    // Respuesta 200: se resetea el formulario de síntoma y se guarda el flash.
+    let ok = web.HostEvent.FetchOk(s3.req_id, web.FetchReply { status: 200u32, body: OVERVIEW_WITH_SESSION.clone() })
+    let _ = notify(mut s3, ok, mut cmds3)
+    assert s3.flash == "Síntoma anotado." && s3.sym_pain == "0" && s3.sym_task == "rest" && !s3.sym_tingling
+}
+
+test "ui: draw renderiza las cinco pantallas sin romperse" {
+    let s = load_state(OVERVIEW_WITH_SESSION)
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("Rehab") && html.contains("Sesión de hoy") && html.contains("¿Cómo estás?")
+    assert html.contains("Cervical C6") && html.contains("Registrar serie") && html.contains("Cerrar sesión")
+    assert html.contains("Respiración tranquila") && html.contains("series registradas")
+    assert html.contains("dolor 2→1")
+
+    let v2 = web.View.new<Msg>()
+    draw(load_state(OVERVIEW_EMPTY), mut v2)
+    let html2 = v2.render_html(.Static)
+    assert html2.contains("Empezar sesión de hoy") && html2.contains("Próximos avisos") && html2.contains("9:00")
+
+    let tabs: Vec<Tab> = [.Exercises, .Record, .Progress, .Reminders]
+    for t in tabs {
+        let st = State { tab: t, ..load_state(OVERVIEW_WITH_SESSION).clone() }
+        let tv = web.View.new<Msg>()
+        draw(st, mut tv)
+        let th = tv.render_html(.Static)
+        assert th.contains("Rehab")
+        if t == .Exercises {
+            assert th.contains("Ejercicios") && th.contains("Respiración tranquila") && th.contains("Registrar una serie")
+        }
+        if t == .Record {
+            assert th.contains("Guardar serie") && th.contains("Series de hoy")
+        }
+        if t == .Progress {
+            assert th.contains("Series por día") && th.contains("<svg") && th.contains("svg")
+        }
+        if t == .Reminders {
+            assert th.contains("Nuevo aviso") && th.contains("Crear aviso") && th.contains("Tus avisos")
+        }
+    }
+}
+
+test "ui: gráfica de progreso (barras y línea de dolor)" {
+    let days: Vec<DayStat> = [
+        DayStat { day: "2026-12-28", sets: 2, pain_x10: 30 },
+        DayStat { day: "2026-12-29", sets: 4, pain_x10: 65 },
+        DayStat { day: "2026-12-30", sets: 0, pain_x10: -1 },
+    ]
+    assert max_sets(days.view_of()) == 4u64
+    assert max_sets([]) == 1u64
+    assert bar_height(4u64, 4u64) == 86u64
+    assert bar_height(2u64, 4u64) == 43u64
+    assert bar_height(1u64, 100u64) == 3u64
+    assert bar_height(0u64, 0u64) == 3u64
+    assert pain_points(days.view_of()) == "14,66 36,38"
+    assert pain_points([]) == ""
+
+    // Con datos, la tarjeta de progreso pinta la polilínea.
+    let s = initial_state()
+    s.progress = Progress { days: days.clone(), total_sessions: 2, total_sets: 6, days_with_session: 2, active_days_last_14: 2 }
+    s.loaded = true
+    s.tab = .Progress
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("chart__line") && html.contains("14,66 36,38") && html.contains("series totales")
+}

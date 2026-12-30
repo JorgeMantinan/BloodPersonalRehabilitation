@@ -1,0 +1,753 @@
+﻿namespace rehab_ui
+
+// Vistas de la SPA: dashboard de hoy, lista de ejercicios, formulario de
+// registro, gráfica de progreso (SVG) y avisos. Todo Blood puro -> WASM.
+
+priv fn btn(mut v: web.View<Msg>, label: str, msg: Msg, extra_class: str, disabled: bool) {
+    v.button { v =>
+        v.type_attr("button")
+        v.class(if extra_class.is_empty() { "btn" } else { "btn ${extra_class}" })
+        v.disabled(disabled)
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn primary(mut v: web.View<Msg>, label: str, msg: Msg, disabled: bool) {
+    btn(mut v, label, msg, "btn--primary", disabled)
+}
+
+
+priv fn tab_btn(active: Tab, target: Tab, label: str, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.type_attr("button")
+        v.class(if active == target { "tab is-active" } else { "tab" })
+        v.on_click(.Go(target))
+        v.text(label)
+    }
+}
+
+priv fn draw_tabs(s: State, mut v: web.View<Msg>) {
+    v.nav { v =>
+        v.class("tabs")
+        v.aria_label("Secciones")
+        tab_btn(s.tab, .Today, "Hoy", mut v)
+        tab_btn(s.tab, .Exercises, "Ejercicios", mut v)
+        tab_btn(s.tab, .Record, "Registrar", mut v)
+        tab_btn(s.tab, .Progress, "Progreso", mut v)
+        tab_btn(s.tab, .Reminders, "Avisos", mut v)
+    }
+}
+
+priv fn draw_record_item(s: State, r: SetRow, mut v: web.View<Msg>) {
+    v.li { v =>
+        v.class("row")
+        v.span { v =>
+            v.class("row__main")
+            v.text("${exercise_name(s.exercises.view_of(), r.exercise_slug)} · serie ${r.set_number}")
+        }
+        v.small { v =>
+            v.class("row__meta")
+            let meta = "${dose_summary(r)} · dolor ${r.pain_before}→${r.pain_after}"
+            if !r.note.is_empty() {
+                meta.push(" · ${r.note}")
+            }
+            v.text(meta)
+        }
+    }
+}
+
+priv fn stat_box(label: str, value: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("stat")
+        v.strong { v => v.class("stat__value"); v.text(value) }
+        v.span { v => v.class("stat__label"); v.text(label) }
+    }
+}
+
+priv fn draw_today(s: State, mut v: web.View<Msg>) {
+    // --- Sesión de hoy ---
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Sesión de hoy") }
+        match s.session {
+            .None => {
+                v.p { v => v.class("muted"); v.text("Aún no has empezado la sesión de hoy.") }
+                primary(mut v, "Empezar sesión de hoy", .StartSession, s.busy)
+            }
+            .Some(sess) => {
+                if sess.finished_at is .None {
+                    v.p { v =>
+                        v.class("muted")
+                        v.text("Abierta · ${s.records.len()} series registradas")
+                    }
+                    v.div { v =>
+                        v.class("actions")
+                        primary(mut v, "Registrar serie", .Go(.Record), s.busy)
+                        btn(mut v, "Cerrar sesión", .FinishSession, "", s.busy)
+                    }
+                } else {
+                    v.p { v => v.class("ok"); v.text("Cerrada ✓ · ${s.records.len()} series registradas") }
+                }
+                if s.records.is_empty() {
+                    v.p { v => v.class("muted small"); v.text("Todavía no hay series en esta sesión.") }
+                } else {
+                    v.ul { v =>
+                        v.class("rows")
+                        for r in s.records {
+                            draw_record_item(s, r, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Próximos avisos ---
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Próximos avisos") }
+        if s.upcoming.is_empty() {
+            v.p { v => v.class("muted"); v.text("Sin avisos pendientes hoy.") }
+        } else {
+            v.ul { v =>
+                v.class("rows")
+                for u in s.upcoming {
+                    v.li { v =>
+                        v.class("row")
+                        v.strong { v => v.class("row__time"); v.text(minute_label(u.at_minute)) }
+                        v.span { v => v.text(u.title) }
+                    }
+                }
+            }
+        }
+        btn(mut v, "Gestionar avisos", .Go(.Reminders), "btn--ghost", false)
+    }
+
+    // --- Resumen ---
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Resumen") }
+        v.div { v =>
+            v.class("stats")
+            stat_box("días con sesión", "${s.progress.days_with_session}", mut v)
+            stat_box("series totales", "${s.progress.total_sets}", mut v)
+            stat_box("días activos (14)", "${s.progress.active_days_last_14}", mut v)
+        }
+    }
+
+    // --- Registro de síntomas para la consulta ---
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("¿Cómo estás? Registro para la consulta") }
+        v.p { v => v.class("muted small"); v.text("Anota el dolor, cuánto dura, la hinchazón, qué tarea lo provocó y si hay hormigueo o cambios de fuerza.") }
+        v.div { v =>
+            v.class("form-grid")
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Dolor (0–10)") }
+                v.input { v =>
+                    v.type_attr("number")
+                    v.attr("inputmode", "numeric")
+                    v.attr("min", "0")
+                    v.attr("max", "10")
+                    v.value_prop(s.sym_pain)
+                    v.on_input(.SymPain)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Duró (min)") }
+                v.input { v =>
+                    v.type_attr("number")
+                    v.attr("inputmode", "numeric")
+                    v.attr("min", "0")
+                    v.placeholder("0")
+                    v.value_prop(s.sym_minutes)
+                    v.on_input(.SymMinutes)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Hinchazón del índice") }
+                v.select { v =>
+                    v.on_change(.SymSwelling)
+                    v.option { v => v.attr("value", ""); v.text("sin dato") }
+                    v.option { v => v.attr("value", "unchanged"); v.text("igual") }
+                    v.option { v => v.attr("value", "more"); v.text("más") }
+                    v.option { v => v.attr("value", "less"); v.text("menos") }
+                    v.value_prop(s.sym_swelling)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Tarea") }
+                v.select { v =>
+                    v.on_change(.SymTask)
+                    v.option { v => v.attr("value", "rest"); v.text("descanso") }
+                    v.option { v => v.attr("value", "keyboard"); v.text("teclado") }
+                    v.option { v => v.attr("value", "mouse"); v.text("ratón") }
+                    v.option { v => v.attr("value", "other"); v.text("otras") }
+                    v.value_prop(s.sym_task)
+                }
+            }
+        }
+        v.div { v =>
+            v.class("checks")
+            v.label { v =>
+                v.class("check")
+                v.input { v =>
+                    v.type_attr("checkbox")
+                    v.checked_prop(s.sym_tingling)
+                    v.on_change(.SymTingling)
+                }
+                v.span { v => v.text("Hormigueo") }
+            }
+            v.label { v =>
+                v.class("check")
+                v.input { v =>
+                    v.type_attr("checkbox")
+                    v.checked_prop(s.sym_weakness)
+                    v.on_change(.SymWeakness)
+                }
+                v.span { v => v.text("Cambio de fuerza") }
+            }
+        }
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Nota") }
+            v.input { v =>
+                v.type_attr("text")
+                v.placeholder("p. ej. tras 2 h de teclado")
+                v.value_prop(s.sym_note)
+                v.on_input(.SymNote)
+            }
+        }
+        if !s.sym_error.is_empty() {
+            v.p { v => v.class("error"); v.text(s.sym_error) }
+        }
+        primary(mut v, "Guardar síntoma", .SubmitSymptom, s.busy)
+        if !s.symptoms.is_empty() {
+            v.h3 { v => v.text("Últimos síntomas") }
+            v.ul { v =>
+                v.class("rows")
+                let n = s.symptoms.len()
+                let shown: u64 = if n > 5u64 { 5u64 } else { n }
+                for k in 0..shown {
+                    let sym = s.symptoms[n - 1u64 - k]
+                    v.li { v =>
+                        v.class("row")
+                        let line = "Dolor ${sym.pain_level}/10 · ${sym.pain_minutes} min · ${task_label(sym.task)}"
+                        let swell = swelling_label(sym.swelling)
+                        if !swell.is_empty() {
+                            line.push(" · ${swell}")
+                        }
+                        if sym.tingling {
+                            line.push(" · hormigueo")
+                        }
+                        if sym.weakness {
+                            line.push(" · fuerza")
+                        }
+                        v.span { v => v.class("row__main"); v.text(line) }
+                        if !sym.note.is_empty() {
+                            v.small { v => v.class("row__meta"); v.text(sym.note) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Banderas rojas (guía, sección 7) ---
+    v.section { v =>
+        v.class("card card--warn")
+        v.h2 { v => v.text("Cuándo pedir ayuda urgente") }
+        v.p { v =>
+            v.text("Si el dedo se vuelve muy rojo o caliente, la hinchazón crece rápido, aparece fiebre o dolor intenso, debilidad nueva o progresiva, pérdida de destreza, problemas de equilibrio o marcha o pérdida de sensibilidad importante: no esperes a la cita programada.")
+        }
+    }
+}
+
+priv fn draw_exercises(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("section-head")
+        v.h2 { v => v.text("Ejercicios") }
+        v.p { v => v.class("muted small"); v.text("Catálogo con la situación de cada ejercicio según tu guía. Solo los marcados como Permitido o Probar se pueden pautar.") }
+    }
+    if s.exercises.is_empty() {
+        v.section { v =>
+            v.class("card")
+            v.p { v => v.class("muted"); v.text("No hay ejercicios en el catálogo. Importa la semilla personal (--seed) en el servidor.") }
+        }
+        return
+    }
+    for i in 0..s.exercises.len() {
+        let e = s.exercises[i]
+        v.section { v =>
+            v.class("card exercise")
+            v.div { v =>
+                v.class("exercise__head")
+                v.h2 { v => v.text(e.name) }
+                v.span { v => v.class("badge badge--${e.status}"); v.text(status_label(e.status)) }
+            }
+            v.p { v =>
+                v.class("exercise__meta")
+                v.text("${area_label(e.area)} · ${dose_label(e)}")
+            }
+            if !e.guidance.is_empty() {
+                v.p { v => v.class("exercise__guide"); v.text(e.guidance) }
+            }
+            if e.status == "allowed" || e.status == "trial" {
+                btn(mut v, "Registrar una serie", .PreselectExercise(i), "btn--primary", s.busy)
+            } else {
+                v.p { v => v.class("muted small"); v.text("No pautar hasta la valoración profesional.") }
+            }
+        }
+    }
+}
+
+priv fn number_field(label: str, placeholder: str, value: str, msg: Msg, mut v: web.View<Msg>) {
+    v.label { v =>
+        v.class("field")
+        v.span { v => v.text(label) }
+        v.input { v =>
+            v.type_attr("number")
+            v.attr("inputmode", "numeric")
+            v.attr("min", "0")
+            v.placeholder(placeholder)
+            v.value_prop(value)
+            v.on_input(msg)
+        }
+    }
+}
+
+priv fn exercise_select(current: str, msg: Msg, mut v: web.View<Msg>, s: State) {
+    v.select { v =>
+        v.on_change(msg)
+        for e in s.exercises {
+            v.option { v =>
+                v.attr("value", e.slug.clone())
+                v.bool_attr("selected", e.slug == current)
+                v.text("${e.name} · ${status_label(e.status)}")
+            }
+        }
+        v.value_prop(current)
+    }
+}
+
+priv fn draw_record(s: State, mut v: web.View<Msg>) {
+    if s.session.is_none() {
+        v.section { v =>
+            v.class("card")
+            v.h2 { v => v.text("Registrar serie") }
+            v.p { v => v.class("muted"); v.text("Primero empieza la sesión de hoy.") }
+            primary(mut v, "Empezar sesión de hoy", .StartSession, s.busy)
+        }
+        return
+    }
+    if !session_is_open(s) {
+        v.section { v =>
+            v.class("card")
+            v.h2 { v => v.text("Registrar serie") }
+            v.p { v => v.class("muted"); v.text("La sesión de hoy está cerrada. Mañana podrás abrir la siguiente.") }
+        }
+        return
+    }
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Registrar serie") }
+        v.p { v => v.class("muted small"); v.text("Los campos numéricos vacíos cuentan como 0. El dolor va de 0 a 10.") }
+        v.div { v =>
+            v.class("form-grid")
+            v.label { v =>
+                v.class("field field--wide")
+                v.span { v => v.text("Ejercicio") }
+                exercise_select(s.rec_slug.clone(), .RecSlug, mut v, s)
+            }
+            number_field("Serie nº", "1", s.rec_set, .RecSet, mut v)
+            number_field("Repeticiones", "0", s.rec_reps, .RecReps, mut v)
+            number_field("Mantenido (s)", "0", s.rec_hold, .RecHold, mut v)
+            number_field("Movilidad (°)", "opcional", s.rec_mobility, .RecMobility, mut v)
+            number_field("Dolor antes (0–10)", "0", s.rec_pain_before, .RecPainBefore, mut v)
+            number_field("Dolor después (0–10)", "0", s.rec_pain_after, .RecPainAfter, mut v)
+        }
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Nota") }
+            v.input { v =>
+                v.type_attr("text")
+                v.placeholder("opcional")
+                v.value_prop(s.rec_note)
+                v.on_input(.RecNote)
+            }
+        }
+        if !s.rec_error.is_empty() {
+            v.p { v => v.class("error"); v.text(s.rec_error) }
+        }
+        primary(mut v, "Guardar serie", .SubmitRecord, s.busy)
+    }
+    if !s.records.is_empty() {
+        v.section { v =>
+            v.class("card")
+            v.h2 { v => v.text("Series de hoy") }
+            v.ul { v =>
+                v.class("rows")
+                for r in s.records {
+                    draw_record_item(s, r, mut v)
+                }
+            }
+        }
+    }
+}
+
+// --- Gráfica de progreso (SVG) ---
+
+pub fn max_sets(days: [DayStat]) -> u64 {
+    let m: u64 = 1u64
+    for d in days {
+        if d.sets > m {
+            m = d.sets
+        }
+    }
+    m
+}
+
+pub fn bar_height(sets: u64, max_sets: u64) -> u64 {
+    if max_sets == 0u64 {
+        return 3u64
+    }
+    let h = sets * 86u64 / max_sets
+    if h < 3u64 {
+        3u64
+    } else {
+        h
+    }
+}
+
+/// Puntos de la polilínea de dolor (0–10) sobre 14 días; ignora días sin datos.
+pub fn pain_points(days: [DayStat]) -> str {
+    let out = ""
+    for i in 0..days.len() {
+        let d = days[i]
+        if d.pain_x10 >= 0i64 {
+            let clamped: i64 = if d.pain_x10 > 100i64 { 100i64 } else { d.pain_x10 }
+            let x = 14u64 + i * 22u64
+            let y = 10u64 + (100i64 - clamped).to_u64() * 8u64 / 10u64
+            if !out.is_empty() {
+                out.push(" ")
+            }
+            out.push("${x},${y}")
+        }
+    }
+    out
+}
+
+priv fn day_label(day: str) -> str {
+    if day.len() >= 10u64 {
+        day[8..10].clone()
+    } else {
+        day.clone()
+    }
+}
+
+priv fn draw_progress(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("section-head")
+        v.h2 { v => v.text("Progreso") }
+        v.p { v => v.class("muted small"); v.text("Últimos 14 días: series registradas por día y dolor medio después de cada serie.") }
+    }
+    v.section { v =>
+        v.class("card")
+        v.div { v =>
+            v.class("stats")
+            stat_box("días con sesión", "${s.progress.days_with_session}", mut v)
+            stat_box("series totales", "${s.progress.total_sets}", mut v)
+            stat_box("días activos (14)", "${s.progress.active_days_last_14}", mut v)
+        }
+    }
+    let days = s.progress.days
+    let max_s = max_sets(days.view_of())
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Series por día") }
+        v.svg("0 0 320 132") { v =>
+            v.class("chart")
+            v.attr("role", "img")
+            v.aria_label("Series registradas en los últimos 14 días")
+            v.svg_line { v => v.attr("x1", "4"); v.attr("y1", "100"); v.attr("x2", "316"); v.attr("y2", "100"); v.attr("stroke", "#cbd5e1"); v.attr("stroke-width", "1") }
+            for i in 0..days.len() {
+                let d = days[i]
+                let h = bar_height(d.sets, max_s)
+                let x = 8u64 + i * 22u64
+                let y = 100u64 - h
+                v.svg_rect { v =>
+                    v.class(if d.sets > 0u64 { "bar bar--on" } else { "bar" })
+                    v.attr("x", "${x}")
+                    v.attr("y", "${y}")
+                    v.attr("width", "16")
+                    v.attr("height", "${h}")
+                    v.attr("rx", "3")
+                }
+                v.svg_text { v =>
+                    v.class("chart__tick")
+                    v.attr("x", "${x + 8u64}")
+                    v.attr("y", "116")
+                    v.attr("text-anchor", "middle")
+                    v.text(day_label(d.day))
+                }
+                if d.sets > 0u64 {
+                    v.svg_text { v =>
+                        v.class("chart__value")
+                        v.attr("x", "${x + 8u64}")
+                        v.attr("y", "${y - 3u64}")
+                        v.attr("text-anchor", "middle")
+                        v.text("${d.sets}")
+                    }
+                }
+            }
+        }
+    }
+    let pts = pain_points(days.view_of())
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Dolor medio (0–10)") }
+        if pts.is_empty() {
+            v.p { v => v.class("muted"); v.text("Aún no hay registros de dolor.") }
+        } else {
+            v.svg("0 0 320 110") { v =>
+                v.class("chart")
+                v.attr("role", "img")
+                v.aria_label("Dolor medio por día en los últimos 14 días")
+                v.svg_line { v => v.attr("x1", "4"); v.attr("y1", "90"); v.attr("x2", "316"); v.attr("y2", "90"); v.attr("stroke", "#cbd5e1"); v.attr("stroke-width", "1") }
+                v.svg_polyline { v =>
+                    v.class("chart__line")
+                    v.attr("points", pts.clone())
+                    v.attr("fill", "none")
+                    v.attr("stroke", "#0f766e")
+                    v.attr("stroke-width", "2")
+                }
+                for i in 0..days.len() {
+                    let d = days[i]
+                    if d.pain_x10 >= 0i64 {
+                        let clamped: i64 = if d.pain_x10 > 100i64 { 100i64 } else { d.pain_x10 }
+                        let x = 14u64 + i * 22u64
+                        let y = 10u64 + (100i64 - clamped).to_u64() * 8u64 / 10u64
+                        v.svg_circle { v =>
+                            v.class("chart__dot")
+                            v.attr("cx", "${x}")
+                            v.attr("cy", "${y}")
+                            v.attr("r", "3")
+                        }
+                    }
+                }
+            }
+            v.p { v => v.class("muted small"); v.text("Cada punto es la media de dolor después de las series de ese día (escala 0–10).") }
+        }
+    }
+}
+
+// --- Avisos ---
+
+priv fn draw_reminders(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("section-head")
+        v.h2 { v => v.text("Avisos") }
+        v.p { v => v.class("muted small"); v.text("Recordatorios de pausas frecuentes o de ejercicios. La app muestra los que tocan hoy al abrirla.") }
+    }
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Nuevo aviso") }
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Título") }
+            v.input { v =>
+                v.type_attr("text")
+                v.placeholder("p. ej. Pausa ergonómica")
+                v.value_prop(s.rem_title)
+                v.on_input(.RemTitle)
+            }
+        }
+        v.div { v =>
+            v.class("form-grid")
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Tipo") }
+                v.select { v =>
+                    v.on_change(.RemKind)
+                    v.option { v => v.attr("value", "pause"); v.text("Pausa") }
+                    v.option { v => v.attr("value", "exercise"); v.text("Ejercicio") }
+                    v.value_prop(s.rem_kind)
+                }
+            }
+            if s.rem_kind == "exercise" {
+                v.label { v =>
+                    v.class("field")
+                    v.span { v => v.text("Ejercicio") }
+                    exercise_select(s.rem_slug.clone(), .RemSlug, mut v, s)
+                }
+            }
+            v.label { v =>
+                v.class("field")
+                v.span { v => v.text("Frecuencia") }
+                v.select { v =>
+                    v.on_change(.RemMode)
+                    v.option { v => v.attr("value", "every"); v.text("Cada N minutos en una franja") }
+                    v.option { v => v.attr("value", "daily"); v.text("Una vez al día") }
+                    v.value_prop(s.rem_mode)
+                }
+            }
+            if s.rem_mode == "daily" {
+                v.label { v =>
+                    v.class("field")
+                    v.span { v => v.text("Hora (HH:MM)") }
+                    v.input { v =>
+                        v.type_attr("text")
+                        v.placeholder("10:00")
+                        v.value_prop(s.rem_daily)
+                        v.on_input(.RemDaily)
+                    }
+                }
+            } else {
+                v.label { v =>
+                    v.class("field")
+                    v.span { v => v.text("Cada (min)") }
+                    v.input { v =>
+                        v.type_attr("number")
+                        v.attr("min", "1")
+                        v.placeholder("30")
+                        v.value_prop(s.rem_every)
+                        v.on_input(.RemEvery)
+                    }
+                }
+                v.label { v =>
+                    v.class("field")
+                    v.span { v => v.text("Desde (HH:MM)") }
+                    v.input { v =>
+                        v.type_attr("text")
+                        v.placeholder("09:00")
+                        v.value_prop(s.rem_from)
+                        v.on_input(.RemFrom)
+                    }
+                }
+                v.label { v =>
+                    v.class("field")
+                    v.span { v => v.text("Hasta (HH:MM)") }
+                    v.input { v =>
+                        v.type_attr("text")
+                        v.placeholder("18:00")
+                        v.value_prop(s.rem_to)
+                        v.on_input(.RemTo)
+                    }
+                }
+            }
+        }
+        if !s.rem_error.is_empty() {
+            v.p { v => v.class("error"); v.text(s.rem_error) }
+        }
+        primary(mut v, "Crear aviso", .SubmitReminder, s.busy)
+    }
+
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Tus avisos") }
+        if s.reminders.is_empty() {
+            v.p { v => v.class("muted"); v.text("Todavía no hay avisos.") }
+        } else {
+            for r in s.reminders {
+                v.div { v =>
+                    v.class(if r.enabled { "reminder" } else { "reminder reminder--off" })
+                    v.div { v =>
+                        v.class("reminder__head")
+                        v.strong { v => v.text(r.title) }
+                        v.span { v => v.class("badge"); v.text(if r.kind == "exercise" { "Ejercicio" } else { "Pausa" }) }
+                    }
+                    v.p { v =>
+                        v.class("reminder__meta")
+                        let sched = schedule_label(r)
+                        if r.enabled {
+                            v.text(sched)
+                        } else {
+                            v.text("${sched} · desactivado")
+                        }
+                    }
+                    v.div { v =>
+                        v.class("actions")
+                        if r.enabled {
+                            btn(mut v, "Desactivar", .ToggleReminder(r.id, false), "", s.busy)
+                        } else {
+                            btn(mut v, "Activar", .ToggleReminder(r.id, true), "", s.busy)
+                        }
+                        btn(mut v, "Borrar", .DeleteReminder(r.id), "btn--danger", s.busy)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("app")
+        v.header { v =>
+            v.class("top")
+            v.div { v =>
+                v.h1 { v => v.text("Rehab") }
+                v.p { v => v.class("sub"); v.text("Cervical C6 · hombro · mano") }
+            }
+            v.div { v =>
+                v.class("today")
+                v.span { v => v.class("today__label"); v.text("Hoy") }
+                v.strong { v => v.text(if s.today.is_empty() { "…" } else { s.today }) }
+            }
+        }
+        if !s.flash.is_empty() {
+            v.div { v =>
+                v.class("banner banner--ok")
+                v.span { v => v.text(s.flash) }
+                v.button { v =>
+                    v.type_attr("button")
+                    v.class("banner__x")
+                    v.aria_label("Cerrar aviso")
+                    v.on_click(.DismissFlash)
+                    v.text("×")
+                }
+            }
+        }
+        if !s.action_error.is_empty() {
+            v.div { v =>
+                v.class("banner banner--err")
+                v.span { v => v.text(s.action_error) }
+            }
+        }
+        draw_tabs(s, mut v)
+        if !s.loaded {
+            v.main_el { v =>
+                v.class("content")
+                v.section { v =>
+                    v.class("card")
+                    if !s.load_error.is_empty() {
+                        v.p { v => v.class("error"); v.text(s.load_error) }
+                        primary(mut v, "Reintentar", .Reload, s.busy)
+                    } else {
+                        v.p { v => v.class("muted"); v.text("Cargando…") }
+                    }
+                }
+            }
+        } else {
+            v.main_el { v =>
+                v.class("content")
+                match s.tab {
+                    .Today => draw_today(s, mut v)
+                    .Exercises => draw_exercises(s, mut v)
+                    .Record => draw_record(s, mut v)
+                    .Progress => draw_progress(s, mut v)
+                    .Reminders => draw_reminders(s, mut v)
+                }
+            }
+        }
+        v.footer { v =>
+            v.class("foot")
+            v.text("Datos locales en tu PC (LAN). No sustituye valoración profesional.")
+        }
+    }
+}
