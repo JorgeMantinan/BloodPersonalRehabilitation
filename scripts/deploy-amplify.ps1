@@ -1,13 +1,13 @@
-# Construye y despliega la PWA estática en AWS Amplify Hosting (Fase 6).
+﻿# Construye y despliega la PWA estática en AWS Amplify Hosting (Fase 6).
 # Uso: powershell -ExecutionPolicy Bypass -File scripts\deploy-amplify.ps1 `
 #          [-ApiBase https://desktop-lmacuop.tail5d62b5.ts.net] `
-#          [-Profile manti] [-Region eu-north-1] [-AppId dj2e5rcwr79py] [-Branch main]
+#          [-Profile manti] [-Region eu-north-1] [-AppId dj2e5rcwr79py] [-Branch rehabmanti]
 param(
     [string]$ApiBase = "https://desktop-lmacuop.tail5d62b5.ts.net",
     [string]$Profile = "manti",
     [string]$Region = "eu-north-1",
     [string]$AppId = "dj2e5rcwr79py",
-    [string]$Branch = "main"
+    [string]$Branch = "rehabmanti"
 )
 $ErrorActionPreference = "Stop"
 $aws = (Get-Command aws -ErrorAction SilentlyContinue)
