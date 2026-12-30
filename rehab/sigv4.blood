@@ -1,0 +1,370 @@
+﻿namespace rehab
+
+// Firma AWS Signature Version 4 en Blood puro (Fase 4).
+// Solo usa std.crypto (SHA-256 / HMAC-SHA256) y std.time; sin FFI ni
+// dependencias externas. Las credenciales son temporales de AWS CLI
+// (`aws configure export-credentials`), nunca se guardan en disco.
+
+@derive(Eq, Show)
+pub struct AwsCreds {
+    pub access_key: str
+    pub secret_key: str
+    pub session_token: str
+}
+
+/// Servicio y región de AWS a los que va firmada la petición.
+@derive(Eq, Show)
+pub struct SigV4Target {
+    pub service: str
+    pub aws_region: str
+}
+
+/// Petición HTTPS completa a AWS (se firma con SigV4 y se envía con curl).
+@derive(Eq, Show)
+pub struct AwsCall {
+    pub method: str
+    pub url: str
+    pub body: str
+    pub service: str
+    pub aws_region: str
+    pub profile: str
+    pub now_secs: i64
+}
+
+@derive(Eq, Show)
+pub struct SignedAws {
+    /// Cabeceras finales a enviar (incluye host, x-amz-*, content-type y authorization).
+    pub headers: Vec<(str, str)>
+    pub host: str
+    pub canonical_request: str
+    pub string_to_sign: str
+    pub signature: str
+}
+
+@derive(Eq, Show)
+pub struct AwsHttpReply {
+    pub status: u16
+    pub body: str
+}
+
+@derive(Eq, Show)
+pub enum RagError {
+    Config { message: str }
+    Credentials { message: str }
+    Signing { message: str }
+    Network { message: str }
+    Api { status: u16, message: str }
+    Parse { message: str }
+}
+
+// --- Codificación de URL (RFC 3986, como exige SigV4) ---
+
+/// Codifica `s` para SigV4: deja sin tocar A-Z a-z 0-9 - _ . ~ (y `/` si
+/// `keep_slash`). Todo lo demás va como %XX en mayúsculas.
+pub fn sigv4_uri_encode(s: str, keep_slash: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if unreserved || (keep_slash && b == '/') {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            let hi: u8 = b >> 4
+            let lo: u8 = b & 0x0fu8
+            out.push_byte(hex_nibble_upper(hi))
+            out.push_byte(hex_nibble_upper(lo))
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn hex_nibble_upper(n: u8) -> u8 {
+    if n < 10u8 {
+        '0' + n
+    } else {
+        'A' + (n - 10u8)
+    }
+}
+
+/// Ordena y codifica una query string (`b=2&a=1` -> `a=1&b=2`).
+pub fn sigv4_canonical_query(query: str) -> str {
+    if query.is_empty() {
+        return ""
+    }
+    let parts = Vec.new<str>()
+    for raw in query.split("&") {
+        if raw.is_empty() {
+            continue
+        }
+        let eq = raw.find("=") ?? raw.len()
+        let name = raw[0..eq]
+        let value = if eq < raw.len() { raw[eq + 1u64..] } else { "" }
+        parts.push("${sigv4_uri_encode(name, false)}=${sigv4_uri_encode(value, false)}")
+    }
+    parts.sort()
+    std.text.join(parts, "&")
+}
+
+/// Separa una URL `https://host[:puerto]/ruta?consulta` en (host, ruta, consulta).
+pub fn sigv4_parse_url(url: str) -> Option<(str, str, str)> {
+    let scheme_end: i64 = -1i64
+    for i in 0..url.len() {
+        if url.byte(i) == ':' && i + 2u64 < url.len() && url.byte(i + 1u64) == '/' && url.byte(i + 2u64) == '/' {
+            scheme_end = i.to_i64()
+            break
+        }
+    }
+    if scheme_end < 0i64 {
+        return .None
+    }
+    let start = scheme_end.to_u64() + 3u64
+    let host_end = url.len()
+    for i in start..url.len() {
+        let b = url.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            host_end = i
+            break
+        }
+    }
+    if host_end == start {
+        return .None
+    }
+    let host = url[start..host_end]
+    let path = "/"
+    let query = ""
+    if host_end < url.len() {
+        let rest = url[host_end..]
+        let qpos = rest.find("?") ?? rest.len()
+        let hashpos = rest.find("#") ?? rest.len()
+        let pend = if qpos < hashpos { qpos } else { hashpos }
+        if rest.byte(0) == '/' {
+            path = rest[0..pend].clone()
+        } else if pend > 0u64 {
+            path = "/${rest[0..pend]}"
+        }
+        if qpos < rest.len() && qpos < hashpos {
+            let qend = if hashpos < rest.len() { hashpos } else { rest.len() }
+            query = rest[qpos + 1u64..qend].clone()
+        }
+    }
+    .Some((host.clone(), path, query))
+}
+
+// --- Fecha/hora UTC para SigV4 ---
+
+priv fn two_digits(n: u64) -> str {
+    if n < 10u64 {
+        "0${n}"
+    } else {
+        "${n}"
+    }
+}
+
+/// Devuelve (amz_date "YYYYMMDDTHHMMSSZ", date_stamp "YYYYMMDD") de un instante Unix.
+pub fn sigv4_amz_dates(now_secs: i64) -> (str, str) {
+    let ts = std.time.Timestamp { ns: now_secs * 1_000_000_000i64 }
+    let dt = std.time.utc(ts)
+    let y = dt.date.year.to_i64().to_u64()
+    let mo: u8 = dt.date.month
+    let d: u8 = dt.date.day
+    let h: u8 = dt.time.hour
+    let mi: u8 = dt.time.minute
+    let se: u8 = dt.time.second
+    let stamp = "${y}${two_digits(mo.to_u64())}${two_digits(d.to_u64())}"
+    let amz = "${stamp}T${two_digits(h.to_u64())}${two_digits(mi.to_u64())}${two_digits(se.to_u64())}Z"
+    (amz, stamp)
+}
+
+// --- Clave de firma y firma ---
+
+pub fn sigv4_signing_key(secret_key: str, date_stamp: str, target: SigV4Target) -> [u8; 32] {
+    // Ojo: los literales de bytes NO interpolan; se construye "AWS4" + secreto como bytes.
+    let prefix_bytes = std.bytes.of_str("AWS4${secret_key}")
+    let k0 = std.crypto.hmac_sha256(prefix_bytes.view_of(), date_stamp)
+    let k1 = std.crypto.hmac_sha256(k0, target.aws_region)
+    let k2 = std.crypto.hmac_sha256(k1, target.service)
+    std.crypto.hmac_sha256(k2, "aws4_request")
+}
+
+/// Firma una petición con SigV4. Devuelve `None` si la URL no es válida.
+pub fn sigv4_sign(method: str, url: str, target: SigV4Target, creds: AwsCreds, body: [u8], now_secs: i64, content_type: str) -> Option<SignedAws> {
+    let .Some((host, path, query)) = sigv4_parse_url(url) else { return .None }
+    let (amz_date, date_stamp) = sigv4_amz_dates(now_secs)
+    let payload_hash = std.enc.hex_str(std.crypto.sha256(body))
+    let canonical_uri = sigv4_uri_encode(path, true)
+    let canonical_query = sigv4_canonical_query(query)
+
+    let headers = Vec.with_capacity<(str, str)>(6)
+    headers.push(("host", host.clone()))
+    headers.push(("x-amz-content-sha256", payload_hash.clone()))
+    headers.push(("x-amz-date", amz_date.clone()))
+    if !content_type.is_empty() {
+        headers.push(("content-type", content_type.clone()))
+    }
+    if !creds.session_token.is_empty() {
+        headers.push(("x-amz-security-token", creds.session_token.clone()))
+    }
+    headers.sort_by { a, b => a.0.cmp(b.0) }
+
+    let canon_headers = ""
+    let signed_names = ""
+    for i in 0..headers.len() {
+        let name = headers[i].0
+        let value = headers[i].1.trim()
+        canon_headers.push("${name}:${value}\n")
+        if i > 0u64 {
+            signed_names.push(";")
+        }
+        signed_names.push(name)
+    }
+
+    let canonical_request = "${method}\n${canonical_uri}\n${canonical_query}\n${canon_headers}\n${signed_names}\n${payload_hash}"
+    let cr_bytes = std.bytes.of_str(canonical_request)
+    let cr_hash = std.enc.hex_str(std.crypto.sha256(cr_bytes.view_of()))
+    let scope = "${date_stamp}/${target.aws_region}/${target.service}/aws4_request"
+    let string_to_sign = "AWS4-HMAC-SHA256\n${amz_date}\n${scope}\n${cr_hash}"
+    let signing_key = sigv4_signing_key(creds.secret_key, date_stamp, target)
+    let sts_bytes = std.bytes.of_str(string_to_sign)
+    let signature = std.enc.hex_str(std.crypto.hmac_sha256(signing_key, sts_bytes.view_of()))
+    let authorization = "AWS4-HMAC-SHA256 Credential=${creds.access_key}/${scope}, SignedHeaders=${signed_names}, Signature=${signature}"
+    headers.push(("authorization", authorization))
+
+    .Some(SignedAws {
+        headers,
+        host,
+        canonical_request,
+        string_to_sign,
+        signature,
+    })
+}
+
+// --- Credenciales y llamada HTTPS (aws CLI para credenciales, curl para TLS) ---
+
+/// Lee credenciales temporales del perfil de AWS CLI (`aws configure export-credentials`).
+pub fn aws_profile_creds(profile: str) -> Result<AwsCreds, RagError> needs { std.sys.Process } {
+    let cmd = std.sys.command("aws")
+    cmd.args.push("configure")
+    cmd.args.push("export-credentials")
+    cmd.args.push("--profile")
+    cmd.args.push(profile.clone())
+    cmd.args.push("--format")
+    cmd.args.push("env")
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => return .Err(RagError.Credentials { message: "no se pudo ejecutar 'aws' (¿AWS CLI instalado y en PATH?)" }),
+    }
+    let ok_exit = match out.status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+    if !ok_exit {
+        let detail = truncate_text(out.stderr.trim(), 200u64)
+        return .Err(RagError.Credentials { message: "aws CLI no devolvió credenciales para el perfil '${profile}': ${detail}" })
+    }
+    let access = ""
+    let secret = ""
+    let token = ""
+    for raw in out.stdout.lines() {
+        let line = raw.trim()
+        let body = if line.starts_with("export ") { line[7u64..].clone() } else { line.clone() }
+        let eq = body.find("=") ?? body.len()
+        if eq >= body.len() {
+            continue
+        }
+        let name = body[0..eq].trim()
+        let value = body[eq + 1u64..].trim()
+        if name == "AWS_ACCESS_KEY_ID" {
+            access = value.clone()
+        } else if name == "AWS_SECRET_ACCESS_KEY" {
+            secret = value.clone()
+        } else if name == "AWS_SESSION_TOKEN" {
+            token = value.clone()
+        }
+    }
+    if access.is_empty() || secret.is_empty() {
+        return .Err(RagError.Credentials { message: "credenciales AWS incompletas para el perfil '${profile}'" })
+    }
+    .Ok(AwsCreds { access_key: access, secret_key: secret, session_token: token })
+}
+
+pub fn truncate_text(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes {
+        return text.clone()
+    }
+    let cut = max_bytes
+    while cut > 0u64 && !text.is_char_boundary(cut) {
+        cut -= 1u64
+    }
+    "${text[0..cut]}…"
+}
+
+priv fn remove_ignored(path: str) needs { std.sys.Fs } {
+    let r = try { std.sys.Fs.remove(path)? }
+    match r {
+        .Ok(_) => ()
+        .Err(_) => ()
+    }
+}
+
+/// Firma y envía una petición HTTPS a AWS con `curl` (TLS del sistema).
+/// `service` es el nombre de firma (p. ej. "bedrock" para bedrock-agent-runtime).
+pub fn aws_https_call(move call: AwsCall) -> Result<AwsHttpReply, RagError> needs { std.sys.Process, std.sys.Fs } {
+    let creds = aws_profile_creds(call.profile)?
+    let body_buf = std.bytes.of_str(call.body)
+    let content_type = if call.body.is_empty() { "" } else { "application/json" }
+    let target = SigV4Target { service: call.service, aws_region: call.aws_region }
+    let .Some(signed) = sigv4_sign(call.method, call.url, target, creds, body_buf.view_of(), call.now_secs, content_type) else {
+        return .Err(RagError.Signing { message: "URL de AWS inválida" })
+    }
+    std.sys.Fs.make_dir_all("data") catch {
+        std.sys.IoError { .. } => return .Err(RagError.Network { message: "no se pudo crear data/" }),
+    }
+    let body_path = "data/aws-req.bin"
+    let resp_path = "data/aws-resp.txt"
+    std.sys.Fs.write(body_path, body_buf) catch {
+        std.sys.IoError { .. } => return .Err(RagError.Network { message: "no se pudo escribir la petición AWS" }),
+    }
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("-m")
+    cmd.args.push("40")
+    cmd.args.push("-o")
+    cmd.args.push(resp_path.clone())
+    cmd.args.push("-w")
+    cmd.args.push("%{http_code}")
+    cmd.args.push("-X")
+    cmd.args.push(call.method.clone())
+    for i in 0..signed.headers.len() {
+        cmd.args.push("-H")
+        cmd.args.push("${signed.headers[i].0}: ${signed.headers[i].1}")
+    }
+    if !call.body.is_empty() {
+        cmd.args.push("--data-binary")
+        cmd.args.push("@${body_path}")
+    }
+    cmd.args.push(call.url.clone())
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => {
+            remove_ignored(resp_path)
+            remove_ignored(body_path)
+            return .Err(RagError.Network { message: "no se pudo ejecutar curl" })
+        }
+    }
+    let resp_bytes = std.sys.Fs.read(resp_path) catch {
+        std.sys.IoError { .. } => [] }
+    remove_ignored(resp_path)
+    remove_ignored(body_path)
+    let ok_exit = match out.status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+    if !ok_exit {
+        let detail = truncate_text(out.stderr.trim(), 200u64)
+        return .Err(RagError.Network { message: "curl falló: ${detail}" })
+    }
+    let code = std.num.parse_u64(out.stdout.trim()) ?? 0u64
+    if code == 0u64 || code > 999u64 {
+        return .Err(RagError.Network { message: "respuesta HTTP inválida de curl" })
+    }
+    .Ok(AwsHttpReply { status: code.to_u16(), body: std.text.from_utf8_lossy(resp_bytes.view_of()) })
+}
