@@ -13,7 +13,9 @@ if (SW) {
 
 function setNotifyStatus(text) {
   document.querySelectorAll("[data-rehab-notify-status]").forEach((el) => {
-    el.textContent = text;
+    // Sin la guarda, escribir textContent dispara otra vez el MutationObserver
+    // y la pestaña Avisos entra en un bucle infinito que congela la app.
+    if (el.textContent !== text) el.textContent = text;
   });
 }
 

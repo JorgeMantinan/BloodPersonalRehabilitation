@@ -118,3 +118,12 @@ blood test    # 46 tests (dominio + property + API + HTTP + push/VAPID + SPA)
 - Blood y blood-web son **pre-alpha**; versiones fijadas: Blood `0.0.28`, blood-web `3f1b2592` (`package.lock`), `sql`/`sql.sqlite`/`tls` de `v0.0.28`.
 - `site/vendor/blood-dom.min.js` es el runtime de blood-web (MIT, ver `site/vendor/blood-web.LICENSE.txt`).
 - Esta app es una herramienta de registro personal: no sustituye valoración profesional.
+
+## Icono de escritorio (activar / desactivar Rehab)
+
+En el escritorio del usuario hay un acceso directo **Rehab** (`Rehab.lnk`, icono `site/public/icons/rehab.ico`). Doble clic:
+
+- Si Rehab está parado: arranca `rehab-server.exe` en segundo plano (log en `data/rehab-server.log`), espera a que responda y abre `http://localhost:8090/` en el navegador.
+- Si Rehab está corriendo: lo para.
+
+Scripts: `scripts/rehab-toggle.ps1` (lógica; `-Quiet` sin ventanas para automatizar), `scripts/rehab-toggle.vbs` (lanzador sin consola) y `scripts/install-desktop-icon.ps1` (crea/actualiza el acceso directo; vuelve a ejecutarlo si mueves el repo de carpeta). Tailscale va como servicio de Windows y `tailscale serve` persiste, así que el movil solo necesita que Rehab esté activado.

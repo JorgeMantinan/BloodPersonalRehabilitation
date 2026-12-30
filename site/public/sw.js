@@ -1,7 +1,7 @@
-// Service worker de Rehab: cachea la shell (HTML, iconos, manifest) y los
+﻿// Service worker de Rehab: cachea la shell (HTML, iconos, manifest) y los
 // assets con hash (CSS, WASM, runtime). Las llamadas a /api/* siempre van a la red.
 // También recibe Web Push (cuando hay HTTPS + suscripción) y abre/enfoca la app.
-const VERSION = "rehab-v2";
+const VERSION = "rehab-v3";
 const CORE = [
   "/",
   "/manifest.webmanifest",
