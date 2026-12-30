@@ -117,6 +117,14 @@ priv fn list_set_records(session_id: i64) -> Vec<SetRecord> needs { sql.Db } fai
     """.query_as<SetRecord>()?
 }
 
+priv fn list_set_records_all() -> Vec<SetRecord> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, session_id, exercise_slug, set_number, reps, hold_seconds,
+            mobility_deg, pain_before, pain_after, recorded_at, note
+        FROM set_records ORDER BY recorded_at, id
+    """.query_as<SetRecord>()?
+}
+
 priv fn add_symptom(s: SymptomEntry) -> SymptomEntry needs { sql.Db } fails { sql.Error, Error } {
     validate_symptom(s)?
     sql"""

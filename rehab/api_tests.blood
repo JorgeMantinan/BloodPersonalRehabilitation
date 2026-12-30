@@ -1,0 +1,214 @@
+﻿namespace rehab
+
+// Tests de la API JSON contra SQLite en memoria y reloj simulado (Clock.Test).
+
+priv const SEED_FIXTURE: str = """
+{
+  "fuente": ["fixture de test"],
+  "avisos_sugeridos": [
+    { "title": "Pausa de prueba", "kind": "pause", "every_minutes": 20, "window_from": 540, "window_to": 1080, "nota": "cada 20 min" }
+  ],
+  "ejercicios": [
+    { "slug": "respiracion", "name": "Respiración", "area": "general", "status": "allowed", "guidance": "1–2 minutos", "sets": 1, "reps_min": 0, "reps_max": 0, "duration_min_s": 60, "duration_max_s": 120, "mobility_min_deg": null, "mobility_max_deg": null },
+    { "slug": "press-militar", "name": "Press militar", "area": "hombro", "status": "avoid", "guidance": "Evitar de momento", "sets": 0, "reps_min": 0, "reps_max": 0, "duration_min_s": 0, "duration_max_s": 0, "mobility_min_deg": null, "mobility_max_deg": null }
+  ]
+}
+"""
+
+priv fn get_reply(path: str) -> ApiReply needs { sql.Db, std.sys.Clock } {
+    api_route("GET", path, "")
+}
+
+priv fn post_reply(path: str, body: str) -> ApiReply needs { sql.Db, std.sys.Clock } {
+    api_route("POST", path, body)
+}
+
+priv fn seed_rejected(text: str) -> bool needs { sql.Db } fails { sql.Error } {
+    try {
+        let _ = seed_from_json(text)?
+        false
+    } catch {
+        std.json.Bad { .. } => true,
+        Error.Invalid { .. } => true,
+        _ => ?,
+    }
+}
+
+test "api: salud y resumen vacío" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let health = get_reply("/api/health")
+        assert health.status == 200u16 && health.json == "{\"ok\":true}"
+
+        let reply = get_reply("/api/overview")
+        assert reply.status == 200u16
+        let ov = std.json.decode<OverviewDto>(reply.json)?
+        assert ov.today == "1970-01-01" && ov.now == 0i64
+        assert ov.session.is_none()
+        assert ov.exercises.is_empty()
+        assert ov.records.is_empty() && ov.symptoms.is_empty() && ov.reminders.is_empty() && ov.upcoming.is_empty()
+        assert ov.progress.days.len() == 14u64
+        assert ov.progress.total_sessions == 0u64 && ov.progress.total_sets == 0u64
+        assert ov.progress.active_days_last_14 == 0u64
+        assert ov.progress.days[0].day == "1969-12-19" && ov.progress.days[13].day == "1970-01-01"
+        for d in ov.progress.days {
+            assert d.sets == 0u64 && d.pain_x10 == -1i64
+        }
+    }
+}
+
+test "api: semilla JSON (upsert de ejercicios y avisos solo la primera vez)" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        assert seed_from_json(SEED_FIXTURE)? == 2u64
+        let ex = list_exercises()?
+        assert ex.len() == 2u64
+        assert ex[0].slug == "respiracion" && ex[0].area is .General && ex[0].status is .Allowed
+        assert ex[1].slug == "press-militar" && ex[1].area is .Hombro && ex[1].status is .Avoid && ex[1].duration_max_s == 0u64
+        let rem = list_reminders()?
+        assert rem.len() == 1u64 && rem[0].title == "Pausa de prueba" && rem[0].every_minutes == .Some(20)
+
+        // Reimportar actualiza sin duplicar y no vuelve a añadir el aviso.
+        assert seed_from_json(SEED_FIXTURE)? == 2u64
+        assert list_exercises()?.len() == 2u64
+        assert list_reminders()?.len() == 1u64
+
+        // JSON inválido se rechaza.
+        assert seed_rejected("{no es json")?
+        assert seed_rejected("{\"ejercicios\":[{\"slug\":\"x\",\"name\":\"X\",\"area\":\"codo\",\"status\":\"allowed\"}]}")?
+    }
+}
+
+test "api: flujo completo de sesión por HTTP JSON" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        assert seed_from_json(SEED_FIXTURE)? == 2u64
+
+        let r0 = post_reply("/api/session/start", "{\"note\":\"mañana\"}")
+        assert r0.status == 200u16
+        let ov0 = std.json.decode<OverviewDto>(r0.json)?
+        let .Some(s) = ov0.session else { assert false; return }
+        assert s.id == 1i64 && s.day == "1970-01-01" && s.note == "mañana" && s.finished_at.is_none()
+        assert ov0.exercises.len() == 2u64
+
+        // Registrar una serie de respiración (duración 90 s).
+        std.sys.Clock.Test.advance(std.time.seconds(300))
+        let body1 = "{\"session_id\":${s.id},\"exercise_slug\":\"respiracion\",\"set_number\":1,\"reps\":0,\"hold_seconds\":90,\"mobility_deg\":null,\"pain_before\":2,\"pain_after\":1,\"note\":\"cómodo\"}"
+        let r1 = post_reply("/api/records", body1)
+        assert r1.status == 200u16
+        let ov1 = std.json.decode<OverviewDto>(r1.json)?
+        assert ov1.records.len() == 1u64 && ov1.records[0].hold_seconds == 90u64 && ov1.records[0].recorded_at == 300i64
+        assert ov1.records[0].pain_before == 2 && ov1.records[0].pain_after == 1 && ov1.records[0].exercise_slug == "respiracion"
+
+        // La misma serie otra vez: 400 con mensaje.
+        let dup = post_reply("/api/records", body1)
+        assert dup.status == 400u16 && dup.json.contains("serie")
+
+        // Ejercicio inexistente y JSON roto: 400.
+        let unknown = post_reply("/api/records", "{\"session_id\":${s.id},\"exercise_slug\":\"inventado\",\"set_number\":2}")
+        assert unknown.status == 400u16
+        assert unknown.json.contains("exercise_slug") || unknown.json.contains("ejercicio")
+        let broken = post_reply("/api/records", "{roto")
+        assert broken.status == 400u16 && broken.json.contains("JSON")
+
+        // Dolor fuera de rango: 400.
+        let bad_pain = post_reply("/api/records", "{\"session_id\":${s.id},\"exercise_slug\":\"respiracion\",\"set_number\":2,\"pain_after\":11}")
+        assert bad_pain.status == 400u16
+
+        // Cerrar sesión y comprobar que ya no admite series.
+        let r2 = post_reply("/api/session/finish", "{\"session_id\":${s.id}}")
+        assert r2.status == 200u16
+        let ov2 = std.json.decode<OverviewDto>(r2.json)?
+        let .Some(done) = ov2.session else { assert false; return }
+        assert done.finished_at == .Some(300i64)
+        let closed = post_reply("/api/records", "{\"session_id\":${s.id},\"exercise_slug\":\"respiracion\",\"set_number\":2}")
+        assert closed.status == 400u16 && closed.json.contains("cerrada")
+
+        // Cerrar una sesión inexistente: 400.
+        assert post_reply("/api/session/finish", "{\"session_id\":999}").status == 400u16
+
+        // Rutas y métodos desconocidos.
+        assert get_reply("/api/nope").status == 404u16
+        assert api_route("DELETE", "/api/overview", "").status == 404u16
+        assert api_route("GET", "/api/overview", "cualquier-cosa").status == 200u16
+    }
+}
+
+test "api: síntomas y avisos por HTTP JSON" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let r1 = post_reply("/api/symptoms", "{\"pain_level\":5,\"pain_minutes\":90,\"swelling\":\"more\",\"task\":\"mouse\",\"tingling\":true,\"weakness\":false,\"note\":\"tras el ratón\"}")
+        assert r1.status == 200u16
+        let ov1 = std.json.decode<OverviewDto>(r1.json)?
+        assert ov1.symptoms.len() == 1u64
+        assert ov1.symptoms[0].pain_level == 5 && ov1.symptoms[0].swelling == .Some("more") && ov1.symptoms[0].task == "mouse"
+        assert ov1.symptoms[0].tingling && !ov1.symptoms[0].weakness
+
+        // Dolor 11 y tarea desconocida: 400.
+        assert post_reply("/api/symptoms", "{\"pain_level\":11}").status == 400u16
+        assert post_reply("/api/symptoms", "{\"pain_level\":3,\"task\":\"teclado\"}").status == 400u16
+
+        // Aviso cada 20 min de 09:00 a 18:00; a las 00:00 el siguiente es 540.
+        let r2 = post_reply("/api/reminders", "{\"title\":\"Pausa\",\"kind\":\"pause\",\"every_minutes\":20,\"window_from\":540,\"window_to\":1080}")
+        assert r2.status == 200u16
+        let ov2 = std.json.decode<OverviewDto>(r2.json)?
+        assert ov2.reminders.len() == 1u64 && ov2.reminders[0].id == 1i64 && ov2.reminders[0].kind == "pause"
+        assert ov2.upcoming.len() == 1u64 && ov2.upcoming[0].at_minute == 540 && ov2.upcoming[0].title == "Pausa"
+
+        // Aviso diario de ejercicio a las 10:00 (600): se ordena después.
+        let r3 = post_reply("/api/reminders", "{\"title\":\"Caminar\",\"kind\":\"exercise\",\"exercise_slug\":\"respiracion\",\"daily_at_minute\":600}")
+        assert r3.status == 200u16
+        let ov3 = std.json.decode<OverviewDto>(r3.json)?
+        assert ov3.reminders.len() == 2u64 && ov3.upcoming.len() == 2u64
+        assert ov3.upcoming[0].at_minute == 540 && ov3.upcoming[1].at_minute == 600 && ov3.upcoming[1].title == "Caminar"
+
+        // Desactivar el de pausa: desaparece de próximos.
+        let r4 = post_reply("/api/reminders/toggle", "{\"id\":1,\"enabled\":false}")
+        assert r4.status == 200u16
+        let ov4 = std.json.decode<OverviewDto>(r4.json)?
+        assert ov4.upcoming.len() == 1u64 && ov4.upcoming[0].reminder_id == 2i64
+        assert !ov4.reminders[0].enabled
+
+        // Aviso inválido (minuto 1440): 400. Ejercicio sin slug: 400.
+        assert post_reply("/api/reminders", "{\"title\":\"Tarde\",\"kind\":\"pause\",\"daily_at_minute\":1440}").status == 400u16
+        assert post_reply("/api/reminders", "{\"title\":\"Sin slug\",\"kind\":\"exercise\",\"daily_at_minute\":60}").status == 400u16
+
+        // Borrar.
+        let r5 = post_reply("/api/reminders/delete", "{\"id\":2}")
+        assert r5.status == 200u16
+        let ov5 = std.json.decode<OverviewDto>(r5.json)?
+        assert ov5.reminders.len() == 1u64 && ov5.upcoming.is_empty()
+        assert post_reply("/api/reminders/toggle", "{roto").status == 400u16
+    }
+}
+
+test "api: progreso de 14 días con series y dolor medio" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        assert seed_from_json(SEED_FIXTURE)? == 2u64
+        // Día 1 (1970-01-01): dos series con dolor 2 y 4 -> media 3.0 (x10 = 30).
+        let r = post_reply("/api/session/start", "{}")
+        assert r.status == 200u16
+        let ov = std.json.decode<OverviewDto>(r.json)?
+        let .Some(s1) = ov.session else { assert false; return }
+        assert post_reply("/api/records", "{\"session_id\":${s1.id},\"exercise_slug\":\"respiracion\",\"set_number\":1,\"hold_seconds\":60,\"pain_after\":2}").status == 200u16
+        assert post_reply("/api/records", "{\"session_id\":${s1.id},\"exercise_slug\":\"respiracion\",\"set_number\":2,\"hold_seconds\":60,\"pain_after\":4}").status == 200u16
+        assert post_reply("/api/session/finish", "{\"session_id\":${s1.id}}").status == 200u16
+
+        // Día 2: una serie con dolor 6.
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        let r2 = post_reply("/api/session/start", "{}")
+        let ov2 = std.json.decode<OverviewDto>(r2.json)?
+        let .Some(s2) = ov2.session else { assert false; return }
+        assert s2.day == "1970-01-02" && s2.id != s1.id
+        assert post_reply("/api/records", "{\"session_id\":${s2.id},\"exercise_slug\":\"respiracion\",\"set_number\":1,\"hold_seconds\":60,\"pain_after\":6}").status == 200u16
+        assert post_reply("/api/session/finish", "{\"session_id\":${s2.id}}").status == 200u16
+
+        // Día 3 sin actividad.
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        let ov3 = std.json.decode<OverviewDto>(get_reply("/api/overview").json)?
+        assert ov3.today == "1970-01-03"
+        let p = ov3.progress
+        assert p.days.len() == 14u64 && p.total_sessions == 2u64 && p.total_sets == 3u64
+        assert p.days_with_session == 2u64 && p.active_days_last_14 == 2u64
+        assert p.days[0].day == "1969-12-21" && p.days[11].day == "1970-01-01"
+        assert p.days[11].sets == 2u64 && p.days[11].pain_x10 == 30i64
+        assert p.days[12].day == "1970-01-02" && p.days[12].sets == 1u64 && p.days[12].pain_x10 == 60i64
+        assert p.days[13].day == "1970-01-03" && p.days[13].sets == 0u64 && p.days[13].pain_x10 == -1i64
+    }
+}

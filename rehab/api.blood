@@ -1,0 +1,616 @@
+﻿namespace rehab
+
+// API JSON de la Fase 2: DTOs para la SPA (webapp/), construcción del resumen
+// (`OverviewDto`), importación de la semilla personal y router de /api/*.
+// Cualquier mutación devuelve el resumen completo ya actualizado.
+
+// --- DTOs (los mismos nombres de campo que decodifica webapp/model.blood) ---
+
+@derive(std.Json, Eq, Show)
+pub struct SessionDto {
+    pub id: i64
+    pub day: str
+    pub started_at: i64
+    pub finished_at: Option<i64>
+    pub note: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExerciseDto {
+    pub slug: str
+    pub name: str
+    pub area: str
+    pub status: str
+    pub guidance: str
+    pub sets: u64
+    pub reps_min: u64
+    pub reps_max: u64
+    pub duration_min_s: u64
+    pub duration_max_s: u64
+    pub mobility_min_deg: Option<u16>
+    pub mobility_max_deg: Option<u16>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SetRecordDto {
+    pub id: i64
+    pub session_id: i64
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64
+    pub hold_seconds: u64
+    pub mobility_deg: Option<u16>
+    pub pain_before: u8
+    pub pain_after: u8
+    pub recorded_at: i64
+    pub note: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SymptomDto {
+    pub id: i64
+    pub recorded_at: i64
+    pub pain_level: u8
+    pub pain_minutes: u64
+    pub swelling: Option<str>
+    pub task: str
+    pub tingling: bool
+    pub weakness: bool
+    pub note: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReminderDto {
+    pub id: i64
+    pub title: str
+    pub kind: str
+    pub enabled: bool
+    pub exercise_slug: Option<str>
+    pub daily_at_minute: Option<u16>
+    pub every_minutes: Option<u16>
+    pub window_from: Option<u16>
+    pub window_to: Option<u16>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UpcomingDto {
+    pub reminder_id: i64
+    pub title: str
+    pub at_minute: u16
+}
+
+/// Estadística de un día: series registradas y dolor medio * 10 (-1 si no hay datos).
+@derive(std.Json, Eq, Show)
+pub struct DayStatDto {
+    pub day: str
+    pub sets: u64
+    pub pain_x10: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProgressDto {
+    pub days: Vec<DayStatDto>
+    pub total_sessions: u64
+    pub total_sets: u64
+    pub days_with_session: u64
+    pub active_days_last_14: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OverviewDto {
+    pub today: str
+    pub now: i64
+    pub session: Option<SessionDto>
+    pub exercises: Vec<ExerciseDto>
+    pub records: Vec<SetRecordDto>
+    pub symptoms: Vec<SymptomDto>
+    pub reminders: Vec<ReminderDto>
+    pub upcoming: Vec<UpcomingDto>
+    pub progress: ProgressDto
+}
+
+// --- Peticiones ---
+
+@derive(std.Json, Eq, Show)
+pub struct StartSessionReq {
+    pub note: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RecordSetReq {
+    pub session_id: i64
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64 = 0
+    pub hold_seconds: u64 = 0
+    pub mobility_deg: Option<u16> = .None
+    pub pain_before: u8 = 0
+    pub pain_after: u8 = 0
+    pub note: str = ""
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct FinishSessionReq {
+    pub session_id: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SymptomReq {
+    pub pain_level: u8
+    pub pain_minutes: u64 = 0
+    pub swelling: Option<str> = .None
+    pub task: str = "rest"
+    pub tingling: bool = false
+    pub weakness: bool = false
+    pub note: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReminderReq {
+    pub title: str
+    pub kind: str = "pause"
+    pub exercise_slug: Option<str> = .None
+    pub daily_at_minute: Option<u16> = .None
+    pub every_minutes: Option<u16> = .None
+    pub window_from: Option<u16> = .None
+    pub window_to: Option<u16> = .None
+    pub enabled: bool = true
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct ToggleReminderReq {
+    pub id: i64
+    pub enabled: bool
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct IdReq {
+    pub id: i64
+}
+
+// --- Conversión de dominio a DTO ---
+
+priv fn session_dto(s: Session) -> SessionDto {
+    SessionDto { id: s.id, day: s.day.clone(), started_at: s.started_at, finished_at: s.finished_at, note: s.note.clone() }
+}
+
+priv fn exercise_dto(e: Exercise) -> ExerciseDto {
+    ExerciseDto {
+        slug: e.slug.clone(),
+        name: e.name.clone(),
+        area: area_code(e.area),
+        status: status_code(e.status),
+        guidance: e.guidance.clone(),
+        sets: e.sets,
+        reps_min: e.reps_min,
+        reps_max: e.reps_max,
+        duration_min_s: e.duration_min_s,
+        duration_max_s: e.duration_max_s,
+        mobility_min_deg: e.mobility_min_deg,
+        mobility_max_deg: e.mobility_max_deg,
+    }
+}
+
+priv fn record_dto(r: SetRecord) -> SetRecordDto {
+    SetRecordDto {
+        id: r.id,
+        session_id: r.session_id,
+        exercise_slug: r.exercise_slug.clone(),
+        set_number: r.set_number,
+        reps: r.reps,
+        hold_seconds: r.hold_seconds,
+        mobility_deg: r.mobility_deg,
+        pain_before: r.pain_before,
+        pain_after: r.pain_after,
+        recorded_at: r.recorded_at,
+        note: r.note.clone(),
+    }
+}
+
+priv fn symptom_dto(s: SymptomEntry) -> SymptomDto {
+    SymptomDto {
+        id: s.id,
+        recorded_at: s.recorded_at,
+        pain_level: s.pain_level,
+        pain_minutes: s.pain_minutes,
+        swelling: match s.swelling {
+            .Some(x) => .Some(swelling_code(x))
+            .None => .None
+        },
+        task: task_code(s.task),
+        tingling: s.tingling,
+        weakness: s.weakness,
+        note: s.note.clone(),
+    }
+}
+
+priv fn reminder_dto(r: Reminder) -> ReminderDto {
+    ReminderDto {
+        id: r.id,
+        title: r.title.clone(),
+        kind: reminder_kind_code(r.kind),
+        enabled: r.enabled,
+        exercise_slug: r.exercise_slug.clone(),
+        daily_at_minute: r.daily_at_minute,
+        every_minutes: r.every_minutes,
+        window_from: r.window_from,
+        window_to: r.window_to,
+    }
+}
+
+priv fn upcoming_dto(u: Upcoming) -> UpcomingDto {
+    UpcomingDto { reminder_id: u.reminder_id, title: u.title.clone(), at_minute: u.at_minute }
+}
+
+priv fn build_progress(local_now: i64, sessions: Vec<Session>, records: Vec<SetRecord>) -> ProgressDto {
+    let total_sessions = sessions.len()
+    let total_sets = records.len()
+    let day_by_session = Map.new<i64, str>()
+    for s in sessions {
+        day_by_session.insert(s.id, s.day.clone())
+    }
+    let sets_by_day = Map.new<str, u64>()
+    let pain_by_day = Map.new<str, u64>()
+    for r in records {
+        let found = day_by_session.lookup(r.session_id)
+        let .Some(day) = found else { continue }
+        let prev_sets = sets_by_day.lookup(day.clone()) ?? 0u64
+        sets_by_day.insert(day.clone(), prev_sets + 1u64)
+        let prev_pain = pain_by_day.lookup(day.clone()) ?? 0u64
+        pain_by_day.insert(day, prev_pain + r.pain_after.to_u64())
+    }
+    let days = Vec.with_capacity<DayStatDto>(14)
+    let active: u64 = 0
+    for i in 0..14u64 {
+        let back = (13u64 - i).to_i64()
+        let day = day_of(local_now - back * 86_400i64)
+        let sets = sets_by_day.lookup(day.clone()) ?? 0u64
+        let pain_x10 = if sets > 0u64 {
+            let sum = pain_by_day.lookup(day.clone()) ?? 0u64
+            (sum * 10u64 / sets).to_i64()
+        } else {
+            -1i64
+        }
+        if sets > 0u64 {
+            active += 1u64
+        }
+        days.push(DayStatDto { day, sets, pain_x10 })
+    }
+    ProgressDto {
+        days,
+        total_sessions,
+        total_sets,
+        days_with_session: total_sessions,
+        active_days_last_14: active,
+    }
+}
+
+/// Resumen completo que consume la SPA: catálogo, sesión de hoy, registros,
+/// síntomas, avisos y progreso de los últimos 14 días.
+pub fn overview() -> OverviewDto needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = now_seconds()
+    let zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0i64
+    let local_now = now + zone
+    let today = day_of(local_now)
+    let session = find_session_by_day(today)?
+    let records: Vec<SetRecord> = match session {
+        .Some(s) => list_set_records(s.id)?
+        .None => []
+    }
+    let session_dto_opt: Option<SessionDto> = match session {
+        .Some(s) => .Some(session_dto(s))
+        .None => .None
+    }
+    let exercises = Vec.with_capacity<ExerciseDto>(16)
+    for e in list_exercises()? {
+        exercises.push(exercise_dto(e))
+    }
+    let sym_dtos = Vec.with_capacity<SymptomDto>(8)
+    for s in list_symptoms()? {
+        sym_dtos.push(symptom_dto(s))
+    }
+    let rem_dtos = Vec.with_capacity<ReminderDto>(8)
+    for r in list_reminders()? {
+        rem_dtos.push(reminder_dto(r))
+    }
+    let up_dtos = Vec.with_capacity<UpcomingDto>(8)
+    for u in upcoming_reminders(now, zone)? {
+        up_dtos.push(upcoming_dto(u))
+    }
+    let rec_dtos = Vec.with_capacity<SetRecordDto>(records.len())
+    for r in records.view_of() {
+        rec_dtos.push(record_dto(SetRecord {
+            id: r.id,
+            session_id: r.session_id,
+            exercise_slug: r.exercise_slug.clone(),
+            set_number: r.set_number,
+            reps: r.reps,
+            hold_seconds: r.hold_seconds,
+            mobility_deg: r.mobility_deg,
+            pain_before: r.pain_before,
+            pain_after: r.pain_after,
+            recorded_at: r.recorded_at,
+            note: r.note.clone(),
+        }))
+    }
+    let sessions = list_sessions()?
+    let all_records = list_set_records_all()?
+    let progress = build_progress(local_now, sessions, all_records)
+    OverviewDto {
+        today,
+        now,
+        session: session_dto_opt,
+        exercises,
+        records: rec_dtos,
+        symptoms: sym_dtos,
+        reminders: rem_dtos,
+        upcoming: up_dtos,
+        progress,
+    }
+}
+
+// --- Semilla personal (data/catalogo_inicial.json, ignorado por git) ---
+
+@derive(std.Json, Eq, Show)
+pub struct SeedExercise {
+    pub slug: str
+    pub name: str
+    pub area: str
+    pub status: str
+    pub guidance: str = ""
+    pub sets: u64 = 0
+    pub reps_min: u64 = 0
+    pub reps_max: u64 = 0
+    pub duration_min_s: u64 = 0
+    pub duration_max_s: u64 = 0
+    pub mobility_min_deg: Option<u16> = .None
+    pub mobility_max_deg: Option<u16> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SeedReminder {
+    pub title: str
+    pub kind: str = "pause"
+    pub every_minutes: Option<u16> = .None
+    pub window_from: Option<u16> = .None
+    pub window_to: Option<u16> = .None
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SeedFile {
+    pub ejercicios: Vec<SeedExercise> = []
+    pub avisos_sugeridos: Vec<SeedReminder> = []
+}
+
+/// Importa el catálogo y los avisos sugeridos desde el JSON personal. Los
+/// ejercicios se guardan con upsert; los avisos solo se añaden si no hay
+/// ninguno todavía. Devuelve cuántos ejercicios se guardaron.
+pub fn seed_from_json(text: str) -> u64 needs { sql.Db } fails { sql.Error, Error, std.json.Bad } {
+    let seed = std.json.decode<SeedFile>(text)?
+    let ejercicios = seed.ejercicios
+    let sugeridos = seed.avisos_sugeridos
+    let saved: u64 = 0
+    for ex in ejercicios {
+        let area = area_from_code(ex.area)?
+        let status = status_from_code(ex.status)?
+        save_exercise(Exercise {
+            slug: ex.slug.clone(),
+            name: ex.name.clone(),
+            area,
+            status,
+            guidance: ex.guidance.clone(),
+            sets: ex.sets,
+            reps_min: ex.reps_min,
+            reps_max: ex.reps_max,
+            duration_min_s: ex.duration_min_s,
+            duration_max_s: ex.duration_max_s,
+            mobility_min_deg: ex.mobility_min_deg,
+            mobility_max_deg: ex.mobility_max_deg,
+        })?
+        saved += 1u64
+    }
+    if list_reminders()?.is_empty() {
+        for r in sugeridos {
+            let kind = reminder_kind_from_code(r.kind)?
+            if kind is .Pause {
+                add_reminder(Reminder {
+                    id: 0,
+                    title: r.title.clone(),
+                    kind,
+                    enabled: true,
+                    exercise_slug: .None,
+                    daily_at_minute: .None,
+                    every_minutes: r.every_minutes,
+                    window_from: r.window_from,
+                    window_to: r.window_to,
+                })?
+            }
+        }
+    }
+    saved
+}
+
+// --- Router /api/* ---
+
+@derive(Eq, Show)
+pub enum ApiError {
+    BadRequest { message: str }
+    NotFound { message: str }
+    Server { message: str }
+}
+
+@derive(Eq, Show)
+pub struct ApiReply {
+    pub status: u16
+    pub json: str
+}
+
+@derive(std.Json)
+priv struct ErrorDto {
+    error: str
+}
+
+pub fn error_json(message: str) -> str {
+    std.json.encode(ErrorDto { error: message.clone() })
+}
+
+priv fn decode_failed() -> ApiError {
+    ApiError.BadRequest { message: "JSON inválido" }
+}
+
+priv fn server_failed() -> ApiError {
+    ApiError.Server { message: "error interno" }
+}
+
+priv fn status_for(e: ApiError) -> (u16, str) {
+    match e {
+        .BadRequest { message } => (400u16, message.clone())
+        .NotFound { message } => (404u16, message.clone())
+        .Server { message } => (500u16, message.clone())
+    }
+}
+
+priv fn api_start_session(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<StartSessionReq>(body)? }) else { return .Err(decode_failed()) }
+    start_today(req.note) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_record_set(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<RecordSetReq>(body)? }) else { return .Err(decode_failed()) }
+    record_set(
+        req.session_id,
+        req.exercise_slug,
+        req.set_number,
+        req.reps,
+        req.hold_seconds,
+        req.mobility_deg,
+        req.pain_before,
+        req.pain_after,
+        req.note,
+    ) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+        sql.Error.UniqueViolation => return .Err(ApiError.BadRequest { message: "esa serie ya está registrada" }),
+        sql.Error.ForeignKeyViolation => return .Err(ApiError.BadRequest { message: "ejercicio o sesión inexistente" }),
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_finish_session(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<FinishSessionReq>(body)? }) else { return .Err(decode_failed()) }
+    finish_session(req.session_id) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_log_symptom(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<SymptomReq>(body)? }) else { return .Err(decode_failed()) }
+    let swelling: Option<Swelling> = match req.swelling {
+        .None => Option<Swelling>.None
+        .Some(code) => {
+            let parsed = swelling_from_code(code) catch {
+                Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+            }
+            Option.Some(parsed)
+        }
+    }
+    let task = task_from_code(req.task) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+    }
+    log_symptom(req.pain_level, req.pain_minutes, swelling, task, req.tingling, req.weakness, req.note) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_add_reminder(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<ReminderReq>(body)? }) else { return .Err(decode_failed()) }
+    let kind = reminder_kind_from_code(req.kind) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+    }
+    add_reminder(Reminder {
+        id: 0,
+        title: req.title,
+        kind,
+        enabled: req.enabled,
+        exercise_slug: req.exercise_slug,
+        daily_at_minute: req.daily_at_minute,
+        every_minutes: req.every_minutes,
+        window_from: req.window_from,
+        window_to: req.window_to,
+    }) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_toggle_reminder(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<ToggleReminderReq>(body)? }) else { return .Err(decode_failed()) }
+    set_reminder_enabled(req.id, req.enabled) catch {
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_delete_reminder(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<IdReq>(body)? }) else { return .Err(decode_failed()) }
+    delete_reminder(req.id) catch {
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_overview() -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let ov = overview() catch {
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    .Ok(ov)
+}
+
+/// Atiende una ruta /api/*. Devuelve estado HTTP y cuerpo JSON.
+pub fn api_route(method: str, path: str, body: str) -> ApiReply needs { sql.Db, std.sys.Clock } {
+    if method == "GET" && path == "/api/health" {
+        return ApiReply { status: 200u16, json: "{\"ok\":true}" }
+    }
+    let result: Result<OverviewDto, ApiError> = if method == "GET" && path == "/api/overview" {
+        api_overview()
+    } else if method == "POST" && path == "/api/session/start" {
+        api_start_session(body)
+    } else if method == "POST" && path == "/api/records" {
+        api_record_set(body)
+    } else if method == "POST" && path == "/api/session/finish" {
+        api_finish_session(body)
+    } else if method == "POST" && path == "/api/symptoms" {
+        api_log_symptom(body)
+    } else if method == "POST" && path == "/api/reminders" {
+        api_add_reminder(body)
+    } else if method == "POST" && path == "/api/reminders/toggle" {
+        api_toggle_reminder(body)
+    } else if method == "POST" && path == "/api/reminders/delete" {
+        api_delete_reminder(body)
+    } else {
+        .Err(ApiError.NotFound { message: "ruta no encontrada" })
+    }
+    match result {
+        .Ok(ov) => ApiReply { status: 200u16, json: std.json.encode(ov) },
+        .Err(e) => {
+            let (status, message) = status_for(e)
+            ApiReply { status, json: error_json(message) }
+        }
+    }
+}
