@@ -151,7 +151,8 @@ blood test    # 58 tests (dominio + property + API + HTTP + push/VAPID + SigV4/R
 ## Notas
 
 - Blood y blood-web son **pre-alpha**; versiones fijadas: Blood `0.0.28`, blood-web `3f1b2592` (`package.lock`), `sql`/`sql.sqlite`/`tls` de `v0.0.28`.
-- RAG (Fase 4): la criptografía usada es Blood puro sin auditar (P-256 de `pkg/tls` para VAPID, HMAC/SHA-256/AES-GCM de `std.crypto` para Web Push y SigV4); el TLS sale por `curl`/Tailscale. Coste estimado de Bedrock/S3 Vectors con estos documentos: céntimos al mes (dentro de los $1–5/mes previstos, sobre créditos AWS).
+- RAG (Fase 4): la criptografía usada es Blood puro sin auditar (P-256 de `pkg/tls` para VAPID, HMAC/SHA-256/AES-GCM de `std.crypto` para Web Push y SigV4); el TLS sale por `curl`/Tailscale.
+- **Coste estimado (precios de lista `eu-north-1`, dic-2026):** Nova Micro $0.038/M tokens de entrada y $0.152/M de salida; Titan Embed v2 $0.021/M de entrada; S3 Vectors ~$0.06/GB-mes y ~$2.60/M consultas; S3 ~$0.023/GB-mes. Con los 2 documentos actuales (3,2 MB, 9 vectores): almacenamiento e ingesta < $0.01/mes; cada pregunta (~1.5–2.5k tokens de entrada y 300–600 de salida) cuesta ~$0.00010–$0.00019, es decir **~$0.10–$0.20 por cada 1.000 preguntas** (150/mes ≈ $0.02; 900/mes ≈ $0.13; 3.000/mes ≈ $0.45). Sin preguntas el gasto es prácticamente $0 (no hay suelo fijo: nada de OpenSearch ni instancias). El resto de la app corre en el PC local + Tailscale (gratis) y FCM (gratis); Amplify Hosting para el estático, si se hace la Fase 6, sería $0 en plan Basic o ~$0–0.10/mes en uso personal. Los créditos AWS ($160) cubren de sobra muchos años a este ritmo.
 - `site/vendor/blood-dom.min.js` es el runtime de blood-web (MIT, ver `site/vendor/blood-web.LICENSE.txt`).
 - Esta app es una herramienta de registro personal: no sustituye valoración profesional.
 
