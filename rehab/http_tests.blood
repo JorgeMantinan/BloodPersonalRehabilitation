@@ -87,6 +87,17 @@ test "http: render_response arma estado, cabeceras y cuerpo" {
     assert head_text.ends_with("\r\n\r\n")
     assert head.len() == bytes.len() - 11u64
     assert status_text(404u16) == "Not Found" && status_text(500u16) == "Internal Server Error"
+    assert status_text(429u16) == "Too Many Requests" && status_text(502u16) == "Bad Gateway"
+    assert status_text(503u16) == "Service Unavailable" && status_text(400u16) == "Bad Request"
+    // Las respuestas de error de RAG llevan su frase real, no "OK".
+    let rag_err = HttpResponse {
+        status: 502u16,
+        content_type: "application/json; charset=utf-8",
+        cache_control: "no-store",
+        body: std.bytes.of_str("{\"error\":\"Bedrock\"}"),
+    }
+    let rag_text = std.text.from_utf8_lossy(render_response(rag_err, true).view_of())
+    assert rag_text.starts_with("HTTP/1.1 502 Bad Gateway\r\n")
 }
 
 priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } {

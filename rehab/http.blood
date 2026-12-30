@@ -28,7 +28,10 @@ pub fn status_text(code: u16) -> str {
         404u16 => "Not Found"
         405u16 => "Method Not Allowed"
         413u16 => "Payload Too Large"
+        429u16 => "Too Many Requests"
         500u16 => "Internal Server Error"
+        502u16 => "Bad Gateway"
+        503u16 => "Service Unavailable"
         _ => "OK"
     }
 }
