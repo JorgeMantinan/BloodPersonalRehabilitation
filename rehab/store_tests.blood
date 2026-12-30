@@ -1,0 +1,306 @@
+﻿namespace rehab
+
+// Tests de persistencia contra SQLite en memoria con reloj y azar fijos
+// (`sql.sqlite.Memory` + `Clock.Fixed` + `Random.Fixed`): no tocan disco.
+
+priv fn store_walk() -> Exercise {
+    Exercise {
+        slug: "caminar",
+        name: "Caminar",
+        area: .General,
+        status: .Allowed,
+        guidance: "Paseo cómodo ajustado a la tolerancia",
+    }
+}
+
+priv fn store_press() -> Exercise {
+    Exercise {
+        slug: "press-militar",
+        name: "Press militar",
+        area: .Hombro,
+        status: .Avoid,
+        guidance: "Evitar de momento",
+    }
+}
+
+priv fn store_wall_pushup() -> Exercise {
+    Exercise {
+        slug: "flexiones-pared",
+        name: "Flexiones contra pared",
+        area: .Hombro,
+        status: .Trial,
+        guidance: "Probar si no carga el índice",
+        sets: 2,
+        reps_min: 5,
+        reps_max: 8,
+    }
+}
+
+priv fn store_save_invalid(e: Exercise) -> bool needs { sql.Db } fails { sql.Error } {
+    try {
+        save_exercise(e)?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn store_second_session_rejected() -> bool needs { sql.Db } fails { sql.Error, Error } {
+    try {
+        let _ = start_session("2026-12-30", 2_000, "duplicada")?
+        false
+    } catch {
+        sql.Error.UniqueViolation => true,
+        sql.Error.Constraint => true,
+        _ => ?
+    }
+}
+
+priv fn store_duplicate_set_rejected(r: SetRecord) -> bool needs { sql.Db } fails { sql.Error, Error } {
+    try {
+        let _ = add_set_record(r)?
+        false
+    } catch {
+        sql.Error.UniqueViolation => true,
+        sql.Error.Constraint => true,
+        _ => ?
+    }
+}
+
+priv fn store_fk_set_rejected(r: SetRecord) -> bool needs { sql.Db } fails { sql.Error, Error } {
+    try {
+        let _ = add_set_record(r)?
+        false
+    } catch {
+        sql.Error.ForeignKeyViolation => true,
+        _ => ?
+    }
+}
+
+priv fn store_invalid_symptom_rejected() -> bool needs { sql.Db } fails { sql.Error } {
+    try {
+        let _ = add_symptom(SymptomEntry { id: 0, recorded_at: 10, pain_level: 11 })?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn store_invalid_session_rejected() -> bool needs { sql.Db } fails { sql.Error } {
+    try {
+        let _ = start_session("30-12-2026", 1_000, "")?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn store_invalid_set_rejected(r: SetRecord) -> bool needs { sql.Db } fails { sql.Error } {
+    try {
+        let _ = add_set_record(r)?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn store_invalid_reminder_rejected(r: Reminder) -> bool needs { sql.Db } fails { sql.Error } {
+    try {
+        let _ = add_reminder(r)?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+test "store: catálogo de ejercicios (alta, búsqueda, upsert y filtro)" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        assert ensure_schema()? == 1u64
+        assert ensure_schema()? == 0u64
+
+        let walk = store_walk()
+        save_exercise(walk)?
+        save_exercise(store_press())?
+        save_exercise(store_wall_pushup())?
+
+        assert find_exercise("caminar")? == .Some(walk.clone())
+        assert find_exercise("no-existe")? == .None
+        assert list_exercises()?.len() == 3u64
+
+        let pres = list_prescribable_exercises()?
+        assert pres.len() == 2u64
+        for e in pres {
+            assert e.status is .Allowed | .Trial
+        }
+
+        // Upsert: el mismo slug actualiza en vez de duplicar.
+        let updated = Exercise { status: .Trial, guidance: "Probar según tolerancia", ..walk.clone() }
+        save_exercise(updated)?
+        assert list_exercises()?.len() == 3u64
+        assert find_exercise("caminar")? == .Some(Exercise { status: .Trial, guidance: "Probar según tolerancia", ..walk })
+        assert list_prescribable_exercises()?.len() == 2u64
+
+        // Invariante de dominio: no entra nada inválido.
+        let bad = Exercise { slug: "Mal Slug", name: "x", area: .General, status: .Allowed }
+        assert store_save_invalid(bad)?
+        assert list_exercises()?.len() == 3u64
+
+        // Las banderas opcionales y el texto sobreviven al viaje.
+        let flex = store_wall_pushup()
+        let .Some(got) = find_exercise("flexiones-pared")? else { assert false; return }
+        assert got.reps_min == 5u64 && got.reps_max == 8u64 && got.sets == 2u64
+        assert got.mobility_min_deg.is_none() && got.mobility_max_deg.is_none()
+        assert got == flex
+
+        assert delete_exercise("press-militar")?
+        assert !delete_exercise("press-militar")?
+        assert list_exercises()?.len() == 2u64
+    }
+}
+
+test "store: sesiones y series con claves foráneas y unicidad" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        ensure_schema()?
+        save_exercise(store_walk())?
+        save_exercise(store_wall_pushup())?
+
+        let s = start_session("2026-12-30", 1_000, "primera")?
+        assert s.id == 1i64 && s.day == "2026-12-30" && s.started_at == 1_000
+        assert s.finished_at.is_none() && s.note == "primera"
+        assert find_session(s.id)? == .Some(s.clone())
+        assert find_session_by_day("2026-12-30")? == .Some(s.clone())
+        assert find_session_by_day("2026-12-31")? == .None
+        assert store_second_session_rejected()?
+        assert store_invalid_session_rejected()?
+
+        let first = add_set_record(SetRecord {
+            id: 0,
+            session_id: s.id,
+            exercise_slug: "flexiones-pared",
+            set_number: 1,
+            reps: 8,
+            hold_seconds: 0,
+            mobility_deg: .None,
+            pain_before: 2,
+            pain_after: 3,
+            recorded_at: 1_100,
+            note: "sin molestias",
+        })?
+        assert first.id == 1i64 && first.reps == 8u64 && first.pain_before == 2 && first.pain_after == 3
+        assert first.mobility_deg.is_none() && first.note == "sin molestias"
+
+        // (sesión, ejercicio, número de serie) es único.
+        assert store_duplicate_set_rejected(SetRecord {
+            id: 0,
+            session_id: s.id,
+            exercise_slug: "flexiones-pared",
+            set_number: 1,
+            reps: 5,
+            recorded_at: 1_150,
+        })?
+        // Un ejercicio fuera del catálogo lo para la clave foránea.
+        assert store_fk_set_rejected(SetRecord {
+            id: 0,
+            session_id: s.id,
+            exercise_slug: "inventado",
+            set_number: 1,
+            reps: 1,
+            recorded_at: 1_150,
+        })?
+        // Un registro con dolor fuera de rango ni siquiera llega a SQL.
+        assert store_invalid_set_rejected(SetRecord {
+            id: 0,
+            session_id: s.id,
+            exercise_slug: "flexiones-pared",
+            set_number: 2,
+            pain_after: 11,
+            recorded_at: 1_160,
+        })?
+
+        let second = add_set_record(SetRecord {
+            id: 0,
+            session_id: s.id,
+            exercise_slug: "caminar",
+            set_number: 1,
+            reps: 0,
+            hold_seconds: 0,
+            mobility_deg: .Some(45),
+            pain_before: 1,
+            pain_after: 1,
+            recorded_at: 1_200,
+        })?
+        assert second.id == 2i64 && second.mobility_deg == .Some(45)
+        let all = list_set_records(s.id)?
+        assert all.len() == 2u64 && all[0].id == first.id && all[1].id == second.id
+        assert list_set_records(999)?.len() == 0u64
+
+        assert mark_session_finished(s.id, 1_500)? == .Some(Session { finished_at: .Some(1_500), ..s.clone() })
+        assert find_session(s.id)? == .Some(Session { finished_at: .Some(1_500), ..s.clone() })
+        assert mark_session_finished(999, 1_500)?.is_none()
+        assert list_sessions()?.len() == 1u64
+    }
+}
+
+test "store: síntomas y recordatorios (ida y vuelta)" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        ensure_schema()?
+
+        let sym = add_symptom(SymptomEntry {
+            id: 0,
+            recorded_at: 2_000,
+            pain_level: 6,
+            pain_minutes: 120,
+            swelling: .Some(.More),
+            task: .Mouse,
+            tingling: true,
+            weakness: false,
+            note: "tras usar el ratón",
+        })?
+        assert sym.id == 1i64 && sym.pain_level == 6 && sym.swelling == .Some(.More)
+        assert sym.task == .Mouse && sym.tingling && !sym.weakness
+
+        let sym2 = add_symptom(SymptomEntry { id: 0, recorded_at: 2_100, pain_level: 0, swelling: .None, task: .Rest })?
+        assert sym2.id == 2i64
+        assert store_invalid_symptom_rejected()?
+        let symptoms = list_symptoms()?
+        assert symptoms.len() == 2u64
+        assert symptoms[0].id == sym.id && symptoms[1].swelling.is_none() && symptoms[1].pain_level == 0
+
+        let r1 = add_reminder(Reminder {
+            id: 0,
+            title: "Pausa ergonómica",
+            kind: .Pause,
+            every_minutes: .Some(20),
+            window_from: .Some(540),
+            window_to: .Some(1080),
+        })?
+        assert r1.id == 1i64 && r1.enabled && r1.kind == .Pause && r1.every_minutes == .Some(20)
+        assert r1.window_from == .Some(540) && r1.window_to == .Some(1080) && r1.exercise_slug.is_none()
+        let r2 = add_reminder(Reminder {
+            id: 0,
+            title: "Caminar",
+            kind: .Exercise,
+            exercise_slug: .Some("caminar"),
+            daily_at_minute: .Some(600),
+        })?
+        assert r2.id == 2i64 && r2.exercise_slug == .Some("caminar") && r2.daily_at_minute == .Some(600)
+        assert list_reminders()?.len() == 2u64
+
+        // Validación antes de escribir: un aviso sin horario no entra.
+        assert store_invalid_reminder_rejected(Reminder { id: 0, title: "Roto", kind: .Pause })?
+        assert list_reminders()?.len() == 2u64
+
+        assert set_reminder_enabled(r1.id, false)? == .Some(Reminder { enabled: false, ..r1.clone() })
+        assert set_reminder_enabled(r1.id, true)? == .Some(r1.clone())
+        assert (set_reminder_enabled(999, false)?).is_none()
+
+        assert delete_reminder(r2.id)?
+        assert !delete_reminder(r2.id)?
+        assert list_reminders()?.len() == 1u64
+    }
+}

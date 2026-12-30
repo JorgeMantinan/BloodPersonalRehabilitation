@@ -1,0 +1,448 @@
+﻿namespace rehab
+
+// Tests del núcleo de dominio: casos concretos de la guía + property-based
+// testing con `pkg/verify` sobre las invariantes del modelo.
+
+priv fn gen_slug(mut t: std.Tape) -> str {
+    let choices: Vec<str> = ["ok-slug", "a", "a_b-9", "Bad Slug", "", "ñandú", "x".repeat(65)]
+    choices[t.pick(choices.len())].clone()
+}
+
+priv fn gen_name(mut t: std.Tape) -> str {
+    let choices: Vec<str> = ["Respiración tranquila", "Flexiones en pared", "", "   ", "Dead bug"]
+    choices[t.pick(choices.len())].clone()
+}
+
+priv fn gen_guidance(mut t: std.Tape) -> str {
+    let choices: Vec<str> = ["", "   ", "Probar si no duele al agarrar", "Posponer hasta valorar hombro y agarre"]
+    choices[t.pick(choices.len())].clone()
+}
+
+priv fn gen_area(mut t: std.Tape) -> Area {
+    let k = t.pick(6u64)
+    if k == 0 {
+        .Cervical
+    } else if k == 1 {
+        .Hombro
+    } else if k == 2 {
+        .Mano
+    } else if k == 3 {
+        .Core
+    } else if k == 4 {
+        .Piernas
+    } else {
+        .General
+    }
+}
+
+priv fn gen_status(mut t: std.Tape) -> Status {
+    let k = t.pick(4u64)
+    if k == 0 {
+        .Allowed
+    } else if k == 1 {
+        .Trial
+    } else if k == 2 {
+        .Postpone
+    } else {
+        .Avoid
+    }
+}
+
+priv fn gen_task(mut t: std.Tape) -> Task {
+    let k = t.pick(4u64)
+    if k == 0 {
+        .Keyboard
+    } else if k == 1 {
+        .Mouse
+    } else if k == 2 {
+        .Other
+    } else {
+        .Rest
+    }
+}
+
+priv fn gen_opt_deg(mut t: std.Tape) -> Option<u16> {
+    if t.bool() {
+        .Some(t.uint_span(0u64, 200u64).to_u16())
+    } else {
+        .None
+    }
+}
+
+/// Oráculo independiente de la validación de ejercicios (postcondición).
+priv fn slug_ok(slug: str) -> bool {
+    if slug.is_empty() || slug.len() > 64 {
+        return false
+    }
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn exercise_invariants(e: Exercise) -> bool {
+    let mob_ok = match (e.mobility_min_deg, e.mobility_max_deg) {
+        (.None, .None) => true
+        (.Some(a), .Some(b)) => a <= b && b <= 180
+        _ => false
+    }
+    let sets_ok = if e.sets == 0 {
+        e.reps_min == 0 && e.reps_max == 0 && e.duration_min_s == 0 && e.duration_max_s == 0
+    } else {
+        e.reps_max > 0 || e.duration_max_s > 0 || (mob_ok && e.mobility_min_deg.is_some())
+    }
+    let reps_ok = if e.reps_max == 0 {
+        e.reps_min == 0
+    } else {
+        e.reps_min >= 1 && e.reps_min <= e.reps_max
+    }
+    let dur_ok = if e.duration_max_s == 0 {
+        e.duration_min_s == 0
+    } else {
+        e.duration_min_s >= 1 && e.duration_min_s <= e.duration_max_s
+    }
+    let guidance_ok = !(e.status is .Postpone | .Avoid) || !e.guidance.trim().is_empty()
+    slug_ok(e.slug) && !e.name.trim().is_empty() && mob_ok && sets_ok && reps_ok && dur_ok && guidance_ok
+}
+
+/// Oráculo por fuerza bruta del siguiente disparo de un aviso.
+priv fn trigger_at(r: Reminder, t: u16) -> bool {
+    if !r.enabled || t >= 1440 {
+        return false
+    }
+    match r.daily_at_minute {
+        .Some(at) => t == at
+        .None => {
+            let .Some(every) = r.every_minutes else { return false }
+            let .Some(from) = r.window_from else { return false }
+            let .Some(to) = r.window_to else { return false }
+            if every == 0 || from >= to || t < from || t > to {
+                return false
+            }
+            (t - from).to_u64() % every.to_u64() == 0
+        }
+    }
+}
+
+priv fn first_trigger_from(r: Reminder, now: u16) -> Option<u16> {
+    for t in now.to_u64()..1440u64 {
+        let m = t.to_u16()
+        if trigger_at(r, m) {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+test "códigos de enums van y vuelven" {
+    let areas: Vec<Area> = [.Cervical, .Hombro, .Mano, .Core, .Piernas, .General]
+    for a in areas {
+        assert area_from_code(area_code(a))? == a
+    }
+    let statuses: Vec<Status> = [.Allowed, .Trial, .Postpone, .Avoid]
+    for s in statuses {
+        assert status_from_code(status_code(s))? == s
+    }
+    let tasks: Vec<Task> = [.Keyboard, .Mouse, .Other, .Rest]
+    for x in tasks {
+        assert task_from_code(task_code(x))? == x
+    }
+    let swellings: Vec<Swelling> = [.Unchanged, .More, .Less]
+    for x in swellings {
+        assert swelling_from_code(swelling_code(x))? == x
+    }
+    let kinds: Vec<ReminderKind> = [.Exercise, .Pause]
+    for x in kinds {
+        assert reminder_kind_from_code(reminder_kind_code(x))? == x
+    }
+    assert (try area_from_code("codo")) is .Err { .. }
+    assert (try status_from_code("maybe")) is .Err { .. }
+    assert (try task_from_code("teclado")) is .Err { .. }
+    assert (try swelling_from_code("igual")) is .Err { .. }
+    assert (try reminder_kind_from_code("otro")) is .Err { .. }
+}
+
+test "solo Allowed y Trial se pueden pautar" {
+    assert status_is_prescribable(.Allowed)
+    assert status_is_prescribable(.Trial)
+    assert !status_is_prescribable(.Postpone)
+    assert !status_is_prescribable(.Avoid)
+}
+
+test "ejemplos de la guía: respiración, sentarse y levantarse, movilidad, libre" {
+    // Respiración tranquila: 1 serie de 1–2 minutos.
+    let breathing = Exercise {
+        slug: "respiracion-tranquila",
+        name: "Respiración tranquila",
+        area: .General,
+        status: .Allowed,
+        guidance: "Tumbado o sentado, hombros relajados; 1–2 minutos",
+        sets: 1,
+        duration_min_s: 60,
+        duration_max_s: 120,
+    }
+    validate_exercise(breathing)?
+
+    // Sentarse y levantarse: 1 serie de 8 repeticiones, solo si no aumenta el dolor.
+    let sit_to_stand = Exercise {
+        slug: "sentarse-y-levantarse",
+        name: "Sentarse y levantarse",
+        area: .Piernas,
+        status: .Trial,
+        guidance: "Solo si no aumenta el dolor; brazos relajados y sin empujar con las manos",
+        sets: 1,
+        reps_min: 8,
+        reps_max: 8,
+    }
+    validate_exercise(sit_to_stand)?
+    assert exercise_is_prescribable(sit_to_stand)
+
+    // Movilidad del dedo: sin series, con rango de movilidad.
+    let finger = Exercise {
+        slug: "movilidad-del-dedo",
+        name: "Movilidad del dedo",
+        area: .Mano,
+        status: .Trial,
+        guidance: "No forzar la articulación hinchada; sin puños fuertes, pelotas ni gomas",
+        mobility_min_deg: .Some(0),
+        mobility_max_deg: .Some(60),
+    }
+    validate_exercise(finger)?
+
+    // Caminar: actividad libre guiada por tolerancia.
+    let walking = Exercise {
+        slug: "caminar",
+        name: "Caminar",
+        area: .General,
+        status: .Allowed,
+        guidance: "Paseo cómodo ajustado a la tolerancia, sin bolsas pesadas en la mano dolorida",
+    }
+    validate_exercise(walking)?
+
+    // Press militar y extensiones sobre cabeza: evitar de momento, exige motivo.
+    let press = Exercise {
+        slug: "press-militar",
+        name: "Press militar",
+        area: .Hombro,
+        status: .Avoid,
+        guidance: "Evitar de momento",
+    }
+    validate_exercise(press)?
+    assert !exercise_is_prescribable(press)
+    let no_reason = Exercise {
+        slug: "press-militar",
+        name: "Press militar",
+        area: .Hombro,
+        status: .Avoid,
+        guidance: "  ",
+    }
+    assert (try validate_exercise(no_reason)) is .Err { .. }
+}
+
+test "validaciones sueltas: slug, día, sesión y registro de serie" {
+    assert (try validate_slug("curl-biceps_ligero")) is .Ok { .. }
+    assert (try validate_slug("")) is .Err { .. }
+    assert (try validate_slug("Mayúsculas")) is .Err { .. }
+    assert (try validate_slug("con espacio")) is .Err { .. }
+
+    assert (try validate_day("2026-12-30")) is .Ok { .. }
+    assert (try validate_day("2026-02-30")) is .Err { .. }
+    assert (try validate_day("30/12/2026")) is .Err { .. }
+
+    assert day_of(0i64) == "1970-01-01"
+    assert day_of(1_700_000_000i64) == "2023-11-14"
+    assert day_of(1_767_225_600i64) == "2026-01-01"
+
+    let future = Session { id: 1, day: "2026-01-01", started_at: 100, finished_at: .Some(50) }
+    assert (try validate_session(future)) is .Err { .. }
+
+    let bad_pain = SetRecord { id: 0, session_id: 1, exercise_slug: "caminar", set_number: 1, pain_before: 11 }
+    assert (try validate_set_record(bad_pain)) is .Err { .. }
+    let zero_set = SetRecord { id: 0, session_id: 1, exercise_slug: "caminar", set_number: 0 }
+    assert (try validate_set_record(zero_set)) is .Err { .. }
+}
+
+test "banderas rojas: basta una para pedir ayuda urgente" {
+    let none: RedFlags = .{}
+    assert !red_flags_any(none)
+    assert red_flags_any(RedFlags { fever: true })
+    assert red_flags_any(RedFlags { finger_red_or_hot: true })
+    assert red_flags_any(RedFlags { loss_of_dexterity: true })
+    // Default: todos los campos falsos.
+    assert RedFlags {} == RedFlags { finger_red_or_hot: false, rapid_swelling: false, fever: false, severe_pain: false, new_weakness: false, loss_of_dexterity: false, balance_or_gait_problem: false, significant_sensory_loss: false }
+}
+
+test "avisos: casos concretos de daily y every" {
+    let daily = Reminder { id: 1, title: "Pausa 10:00", kind: .Pause, daily_at_minute: .Some(600) }
+    validate_reminder(daily)?
+    assert next_trigger(daily, 0) == .Some(600)
+    assert next_trigger(daily, 600) == .Some(600)
+    assert next_trigger(daily, 601) == .None
+
+    // Pausas breves frecuentes: cada 20 minutos entre 09:00 y 10:00.
+    let every20 = Reminder {
+        id: 2,
+        title: "Pausa ergonómica",
+        kind: .Pause,
+        every_minutes: .Some(20),
+        window_from: .Some(540),
+        window_to: .Some(600),
+    }
+    validate_reminder(every20)?
+    assert next_trigger(every20, 0) == .Some(540)
+    assert next_trigger(every20, 540) == .Some(540)
+    assert next_trigger(every20, 541) == .Some(560)
+    assert next_trigger(every20, 560) == .Some(560)
+    assert next_trigger(every20, 561) == .Some(580)
+    assert next_trigger(every20, 600) == .Some(600)
+    assert next_trigger(every20, 601) == .None
+
+    let disabled = Reminder { id: 3, title: "Apagado", kind: .Exercise, enabled: false, exercise_slug: .Some("caminar"), daily_at_minute: .Some(600) }
+    validate_reminder(disabled)?
+    assert next_trigger(disabled, 0) == .None
+    assert next_trigger(daily, 1440) == .None
+
+    // Cada minuto 0..=1440 se comporta como el oráculo por fuerza bruta.
+    for m in 0u64..1440u64 {
+        let now = m.to_u16()
+        assert next_trigger(daily, now) == first_trigger_from(daily, now)
+        assert next_trigger(every20, now) == first_trigger_from(every20, now)
+    }
+
+    // Validaciones de recordatorios.
+    let bad_title = Reminder { id: 0, title: "  ", kind: .Pause, daily_at_minute: .Some(0) }
+    assert (try validate_reminder(bad_title)) is .Err { .. }
+    let exercise_without_slug = Reminder { id: 0, title: "Ejercicio", kind: .Exercise, daily_at_minute: .Some(0) }
+    assert (try validate_reminder(exercise_without_slug)) is .Err { .. }
+    let mixed = Reminder { id: 0, title: "Mezcla", kind: .Pause, daily_at_minute: .Some(10), every_minutes: .Some(20) }
+    assert (try validate_reminder(mixed)) is .Err { .. }
+    let inverted = Reminder { id: 0, title: "Ventana", kind: .Pause, every_minutes: .Some(20), window_from: .Some(600), window_to: .Some(540) }
+    assert (try validate_reminder(inverted)) is .Err { .. }
+    let late = Reminder { id: 0, title: "Tarde", kind: .Pause, daily_at_minute: .Some(1440) }
+    assert (try validate_reminder(late)) is .Err { .. }
+}
+
+test "minutos locales del día con husos y segundos negativos" {
+    assert minute_of_day_local(0, 0) == 0
+    assert minute_of_day_local(3_600, 0) == 60
+    assert minute_of_day_local(0, 3_600) == 60
+    assert minute_of_day_local(0, -3_600) == 1380
+    assert minute_of_day_local(86_400 + 120, 0) == 2
+    assert minute_of_day_local(-60, 0) == 1439
+}
+
+test "property: lo aceptado por validate_exercise cumple las invariantes" {
+    verify.property(name: "exercise_post", seed: 11u64, trials: 400u64) { mut t =>
+        let e = Exercise {
+            slug: gen_slug(mut t),
+            name: gen_name(mut t),
+            area: gen_area(mut t),
+            status: gen_status(mut t),
+            guidance: gen_guidance(mut t),
+            sets: t.uint_span(0u64, 5u64),
+            reps_min: t.uint_span(0u64, 20u64),
+            reps_max: t.uint_span(0u64, 20u64),
+            duration_min_s: t.uint_span(0u64, 300u64),
+            duration_max_s: t.uint_span(0u64, 300u64),
+            mobility_min_deg: gen_opt_deg(mut t),
+            mobility_max_deg: gen_opt_deg(mut t),
+        }
+        let ok = (try validate_exercise(e)).is_ok()
+        !ok || exercise_invariants(e)
+    }
+}
+
+test "property: toda construcción bien formada pasa validate_exercise" {
+    verify.property(name: "exercise_accept", seed: 12u64, trials: 300u64) { mut t =>
+        let reps_min = t.uint_span(1u64, 12u64)
+        let reps_max = reps_min + t.uint_span(0u64, 8u64)
+        let use_duration = t.bool()
+        let e = Exercise {
+            slug: "ejercicio-1",
+            name: "Ejercicio de prueba",
+            area: gen_area(mut t),
+            status: gen_status(mut t),
+            guidance: "motivo",
+            sets: t.uint_span(1u64, 4u64),
+            reps_min,
+            reps_max,
+            duration_min_s: if use_duration { 10 } else { 0 },
+            duration_max_s: if use_duration { 60 } else { 0 },
+        }
+        (try validate_exercise(e)).is_ok()
+    }
+}
+
+test "property: next_trigger coincide con el oráculo por fuerza bruta" {
+    verify.property(name: "reminder_next_trigger", seed: 13u64, trials: 300u64) { mut t =>
+        let daily = t.bool()
+        let every = t.uint_span(1u64, 90u64).to_u16()
+        let from = t.uint_span(0u64, 1400u64).to_u16()
+        let to = t.uint_span(from.to_u64() + 1u64, 1440u64).to_u16()
+        let enabled = t.pick(5u64) != 0u64
+        let r = Reminder {
+            id: 1,
+            title: "aviso",
+            kind: .Pause,
+            enabled,
+            daily_at_minute: if daily { .Some(t.uint_span(0u64, 1439u64).to_u16()) } else { .None },
+            every_minutes: if daily { .None } else { .Some(every) },
+            window_from: if daily { .None } else { .Some(from) },
+            window_to: if daily { .None } else { .Some(to) },
+        }
+        let now = t.uint_span(0u64, 1500u64).to_u16()
+        next_trigger(r, now) == first_trigger_from(r, now)
+    }
+}
+
+test "property: lo aceptado por validate_set_record cumple las cotas" {
+    verify.property(name: "set_record_post", seed: 14u64, trials: 300u64) { mut t =>
+        let r = SetRecord {
+            id: 0,
+            session_id: t.int_span(0i64, 10i64),
+            exercise_slug: gen_slug(mut t),
+            set_number: t.uint_span(0u64, 5u64),
+            reps: t.uint_span(0u64, 30u64),
+            hold_seconds: t.uint_span(0u64, 300u64),
+            mobility_deg: gen_opt_deg(mut t),
+            pain_before: t.uint_span(0u64, 12u64).to_u8(),
+            pain_after: t.uint_span(0u64, 12u64).to_u8(),
+            recorded_at: t.int_span(-5i64, 100i64),
+        }
+        let ok = (try validate_set_record(r)).is_ok()
+        let bounds = r.set_number >= 1
+            && r.pain_before <= 10
+            && r.pain_after <= 10
+            && r.recorded_at >= 0
+            && match r.mobility_deg {
+                .Some(d) => d <= 180
+                .None => true
+            }
+        !ok || bounds
+    }
+}
+
+test "property: day_of siempre da una fecha UTC válida y crece con los días" {
+    verify.property(name: "day_of", seed: 15u64, trials: 200u64) { mut t =>
+        let ts = t.int_span(0i64, 3_000_000_000i64)
+        let d = day_of(ts)
+        let next = day_of(ts + 31_536_000i64)
+        (try validate_day(d)).is_ok() && next > d && day_of(ts) == d
+    }
+}
+
+test "property: minute_of_day_local queda en 0..1439 y es periódico a 24 h" {
+    verify.property(name: "minute_of_day", seed: 16u64, trials: 300u64) { mut t =>
+        let ts = t.int_span(-1_000_000_000i64, 4_000_000_000i64)
+        let off = t.int_span(-50_400i64, 50_400i64)
+        let m = minute_of_day_local(ts, off)
+        m < 1440
+            && minute_of_day_local(ts + 86_400i64, off) == m
+            && minute_of_day_local(ts, off + 86_400i64) == m
+            && minute_of_day_local(ts, off + 3_600i64) == (m + 60u16) % 1440u16
+    }
+}

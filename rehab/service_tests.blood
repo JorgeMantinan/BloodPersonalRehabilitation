@@ -1,0 +1,213 @@
+﻿namespace rehab
+
+// Tests de los casos de uso con reloj (`Clock.Test`) y base de datos
+// (`sql.sqlite.MemoryWith` con las migraciones aplicadas) simulados.
+
+priv fn svc_breathing() -> Exercise {
+    Exercise {
+        slug: "respiracion-tranquila",
+        name: "Respiración tranquila",
+        area: .General,
+        status: .Allowed,
+        guidance: "Tumbado o sentado, hombros relajados; 1–2 minutos",
+        sets: 1,
+        duration_min_s: 60,
+        duration_max_s: 120,
+    }
+}
+
+priv fn svc_walk() -> Exercise {
+    Exercise {
+        slug: "caminar",
+        name: "Caminar",
+        area: .General,
+        status: .Allowed,
+        guidance: "Paseo cómodo ajustado a la tolerancia",
+    }
+}
+
+priv fn svc_duplicate_rejected(session_id: i64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error, Error } {
+    try {
+        let _ = record_set(session_id, "caminar", 1, 0, 0, .None, 1, 1, "repetida")?
+        false
+    } catch {
+        sql.Error.UniqueViolation => true,
+        sql.Error.Constraint => true,
+        _ => ?
+    }
+}
+
+priv fn svc_unknown_exercise_rejected(session_id: i64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    try {
+        let _ = record_set(session_id, "inventado", 1, 1, 0, .None, 1, 1, "")?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn svc_bad_pain_rejected(session_id: i64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    try {
+        let _ = record_set(session_id, "caminar", 2, 1, 0, .None, 1, 11, "")?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn svc_missing_session_rejected() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    try {
+        let _ = record_set(999, "caminar", 1, 1, 0, .None, 1, 1, "")?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn svc_closed_session_rejected(session_id: i64) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    try {
+        let _ = record_set(session_id, "caminar", 2, 1, 0, .None, 1, 1, "")?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+priv fn svc_bad_symptom_rejected() -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    try {
+        let _ = log_symptom(11, 0, .None, .Rest, false, false, "")?
+        false
+    } catch {
+        Error.Invalid { .. } => true,
+        _ => ?
+    }
+}
+
+test "service: sesión de hoy idempotente, registros con reloj simulado y cierre" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        save_exercise(svc_breathing())?
+        save_exercise(svc_walk())?
+
+        assert now_seconds() == 0i64
+        let s = start_today("mañana")?
+        assert s.id == 1i64 && s.day == "1970-01-01" && s.started_at == 0i64
+        assert s.finished_at.is_none() && s.note == "mañana"
+        // Pedir la sesión de hoy dos veces devuelve la misma.
+        assert start_today("otra")? == s
+
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        assert now_seconds() == 600i64
+
+        let breathing = record_set(s.id, "respiracion-tranquila", 1, 0, 90, .None, 2, 1, "cómodo")?
+        assert breathing.id == 1i64 && breathing.session_id == s.id
+        assert breathing.recorded_at == 600i64 && breathing.hold_seconds == 90u64
+        assert breathing.pain_before == 2 && breathing.pain_after == 1 && breathing.mobility_deg.is_none()
+
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        let walk = record_set(s.id, "caminar", 1, 0, 0, .None, 1, 1, "paseo")?
+        assert walk.id == 2i64 && walk.recorded_at == 720i64
+
+        // Rechazos antes de ensuciar la BD.
+        assert svc_duplicate_rejected(s.id)?
+        assert svc_unknown_exercise_rejected(s.id)?
+        assert svc_bad_pain_rejected(s.id)?
+        assert svc_missing_session_rejected()?
+
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let done = finish_session(s.id)?
+        assert done.finished_at == .Some(780i64)
+        // Cerrar dos veces es idempotente y no mueve la hora de cierre.
+        std.sys.Clock.Test.advance(std.time.seconds(300))
+        assert (finish_session(s.id)?).finished_at == .Some(780i64)
+        // Una sesión cerrada ya no admite series.
+        assert svc_closed_session_rejected(s.id)?
+
+        let records = list_set_records(s.id)?
+        assert records.len() == 2u64 && records[0].id == breathing.id && records[1].id == walk.id
+
+        // Al día siguiente se abre una sesión nueva.
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        assert now_seconds() == 87_480i64
+        let next = start_today("día 2")?
+        assert next.id == 2i64 && next.day == "1970-01-02" && next.started_at == 87_480i64
+        assert next.finished_at.is_none() && next.id != s.id
+        assert list_sessions()?.len() == 2u64
+    }
+}
+
+test "service: registro de síntomas con reloj simulado" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_700_000_000))
+        let e = log_symptom(5, 90, .Some(.More), .Keyboard, true, false, "hinchazón al despertar")?
+        assert e.id == 1i64 && e.recorded_at == 1_700_000_000i64
+        assert e.pain_level == 5 && e.pain_minutes == 90 && e.swelling == .Some(.More)
+        assert e.task == .Keyboard && e.tingling && !e.weakness
+        assert list_symptoms()? == [e.clone()]
+
+        // Dolor fuera de 0..=10: rechazado sin escribirse.
+        assert svc_bad_symptom_rejected()?
+        assert list_symptoms()?.len() == 1u64
+
+        let e2 = log_symptom(0, 0, .None, .Rest, false, false, "")?
+        assert e2.id == 2i64 && e2.swelling.is_none() && e2.task == .Rest
+        assert list_symptoms()?.len() == 2u64
+    }
+}
+
+test "service: próximos avisos ordenados por minuto local" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        let pause = add_reminder(Reminder {
+            id: 0,
+            title: "Pausa",
+            kind: .Pause,
+            every_minutes: .Some(20),
+            window_from: .Some(540),
+            window_to: .Some(1080),
+        })?
+        let daily = add_reminder(Reminder {
+            id: 0,
+            title: "Caminar",
+            kind: .Exercise,
+            exercise_slug: .Some("caminar"),
+            daily_at_minute: .Some(600),
+        })?
+        let off = add_reminder(Reminder {
+            id: 0,
+            title: "Apagado",
+            kind: .Pause,
+            enabled: false,
+            daily_at_minute: .Some(570),
+        })?
+        assert pause.id == 1i64 && daily.id == 2i64 && off.id == 3i64
+
+        // 09:05 UTC: la pausa siguiente es 09:20 (560) y caminar a las 10:00 (600).
+        let t0905 = 9i64 * 3_600i64 + 5i64 * 60i64
+        let up = upcoming_reminders(t0905, 0)?
+        assert up.len() == 2u64
+        assert up[0].at_minute == 560 && up[0].reminder_id == pause.id && up[0].title == "Pausa"
+        assert up[1].at_minute == 600 && up[1].reminder_id == daily.id && up[1].title == "Caminar"
+
+        // Mismo instante con huso +01:00 (10:05 local): caminar ya pasó y la pausa va por las 10:20 (620).
+        let shifted = upcoming_reminders(t0905, 3_600)?
+        assert shifted.len() == 1u64 && shifted[0].at_minute == 620 && shifted[0].reminder_id == pause.id
+
+        // 08:00 local: la pausa empieza a las 09:00 (540) y caminar a las 10:00 (600).
+        let t0800 = 8i64 * 3_600i64
+        let early = upcoming_reminders(t0800, 0)?
+        assert early.len() == 2u64 && early[0].at_minute == 540 && early[1].at_minute == 600
+
+        // 18:30 local: ventana de pausas cerrada (hasta 18:00) y caminar ya pasó.
+        let t1830 = 18i64 * 3_600i64 + 30i64 * 60i64
+        assert (upcoming_reminders(t1830, 0)?).len() == 0u64
+
+        // A las 00:00 con el reloj simulado (huso 0) toca primero la pausa y luego caminar.
+        let now = upcoming_now()?
+        assert now.len() == 2u64
+        assert now[0].at_minute == 540 && now[0].reminder_id == pause.id
+        assert now[1].at_minute == 600 && now[1].reminder_id == daily.id
+    }
+}
