@@ -1,0 +1,22 @@
+# OS
+Thumbs.db
+.DS_Store
+
+# OpenCode (secrets/local — la config opencode.jsonc SÍ se commitea)
+.opencode/log/
+opencode.log
+
+# Build artifacts (refinar en Fase 0 cuando confirmemos las salidas de Blood)
+bin/
+build/
+dist/
+target/
+*.wasm
+
+# Node (web framework experimental de Blood)
+node_modules/
+
+# Entornos
+.env
+.env.*
+!.env.example

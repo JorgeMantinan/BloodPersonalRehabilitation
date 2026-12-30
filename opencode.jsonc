@@ -1,0 +1,43 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Modelo principal: flash barato (mesada $100/mes en Go) para el día a día.
+  "model": "opencode-go/deepseek-v4.1-flash",
+
+  // Modo SEMIAUTOMÁTICO: el agente trabaja solo pero puede preguntar dudas.
+  "permissions": [
+    { "action": "question", "resource": "*", "effect": "allow" }
+  ],
+
+  "agents": {
+    // El agente principal hereda el modelo flash por defecto.
+    "build": {
+      "model": "opencode-go/deepseek-v4.1-flash"
+    },
+
+    // Refuerzo puntual: diseño y piezas difíciles (modelo medio, mesada $200).
+    "architect": {
+      "description": "Diseña la arquitectura y las piezas difíciles: esquemas de base de datos, efectos needs/provide, firma SigV4, estructura de módulos y decisiones de diseño de Blood. Úsalo cuando el diseño no esté claro o haya que reestructurar código.",
+      "mode": "subagent",
+      "model": "opencode-go/glm-5.3"
+    },
+
+    // Emergencias: bloqueos duros (modelo caro, mesada $60 — usar con moderación).
+    "debugger": {
+      "description": "Depura bloqueos duros: errores del compilador de Blood que no se resuelven en 3 intentos, problemas de ownership, concurrencia o del web framework. Solo para bloqueos reales.",
+      "mode": "subagent",
+      "model": "opencode-go/kimi-k3.1-pro"
+    },
+
+    // Revisor de calidad: busca fallos y candidatos a issue. No edita nada.
+    "reviewer": {
+      "description": "Revisa diffs y código en busca de fallos, code smells y candidatos a issue en anomalyco/blood. No edita archivos ni ejecuta comandos de escritura; solo lee y reporta.",
+      "mode": "subagent",
+      "model": "opencode-go/glm-5.3",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
+}
