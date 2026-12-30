@@ -109,6 +109,61 @@ body {
   padding: 2px 6px;
 }
 
+/* Alerta de aviso (dentro de la app) */
+.alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  border-radius: 14px;
+  background: #fff7ed;
+  border: 2px solid #fb923c;
+  color: #7c2d12;
+  box-shadow: var(--shadow);
+  animation: alert-pulse 1.2s ease-in-out 3;
+}
+
+.alert__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.alert__title {
+  font-size: 1.02rem;
+}
+
+.alert__time {
+  font-size: 0.84rem;
+  color: #9a3412;
+}
+
+.btn--alert {
+  background: #ea580c;
+  border-color: #ea580c;
+  color: #fff;
+  flex: 0 0 auto;
+}
+
+@keyframes alert-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(234, 88, 12, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(234, 88, 12, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alert {
+    animation: none;
+  }
+}
+
 /* Pestañas */
 .tabs {
   position: sticky;

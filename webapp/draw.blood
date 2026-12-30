@@ -556,6 +556,44 @@ priv fn draw_reminders(s: State, mut v: web.View<Msg>) {
     }
     v.section { v =>
         v.class("card")
+        v.h2 { v => v.text("Notificaciones") }
+        v.p { v => v.class("muted small"); v.text("Con la app abierta, los avisos aparecen arriba y vibran. Si activas las notificaciones del navegador, también saltan como notificación del sistema.") }
+        v.div { v =>
+            v.class("actions")
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.attr("data-rehab-enable-notify", "1")
+                v.text("Activar notificaciones del navegador")
+            }
+            v.span { v => v.class("muted small"); v.attr("data-rehab-notify-status", "1"); v.text("Estado: sin permiso") }
+        }
+    }
+
+    v.section { v =>
+        v.class("card")
+        v.h2 { v => v.text("Push en el móvil (app cerrada)") }
+        v.p { v => v.class("muted small"); v.text("Con HTTPS, el servidor puede enviarte el aviso aunque la app esté cerrada (VAPID + cifrado aes128gcm). En http://LAN el navegador no permite push ni service worker.") }
+        v.div { v =>
+            v.class("actions")
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn btn--primary")
+                v.attr("data-rehab-enable-push", "1")
+                v.text("Activar push en este dispositivo")
+            }
+            v.button { v =>
+                v.type_attr("button")
+                v.class("btn")
+                v.attr("data-rehab-push-test", "1")
+                v.text("Enviar push de prueba")
+            }
+        }
+        v.p { v => v.class("muted small"); v.attr("data-rehab-push-status", "1"); v.text("Push: comprobando…") }
+    }
+
+    v.section { v =>
+        v.class("card")
         v.h2 { v => v.text("Nuevo aviso") }
         v.label { v =>
             v.class("field")
@@ -717,6 +755,24 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
             v.div { v =>
                 v.class("banner banner--err")
                 v.span { v => v.text(s.action_error) }
+            }
+        }
+        for i in 0..s.alerts.len() {
+            let a = s.alerts[i]
+            if !a.done {
+                v.div { v =>
+                    v.class("alert")
+                    v.attr("role", "alert")
+                    v.attr("aria-live", "assertive")
+                    v.data("rehab-alert", a.key.clone())
+                    v.data("rehab-alert-title", a.title.clone())
+                    v.div { v =>
+                        v.class("alert__body")
+                        v.strong { v => v.class("alert__title"); v.text("⏰ ${a.title}") }
+                        v.span { v => v.class("alert__time"); v.text("Toca a las ${minute_label(a.at_minute)}") }
+                    }
+                    btn(mut v, "Hecho", .DismissAlert(i), "btn--alert", s.busy)
+                }
             }
         }
         draw_tabs(s, mut v)

@@ -99,6 +99,7 @@ pub struct Progress {
 pub struct Overview {
     pub today: str
     pub now: i64
+    pub local_minute: u16
     pub session: Option<Session>
     pub exercises: Vec<Exercise>
     pub records: Vec<SetRow>
@@ -232,12 +233,28 @@ pub enum Msg {
     SubmitReminder
     ToggleReminder(i64, bool)
     DeleteReminder(i64)
+    DismissAlert(u64)
 }
+
+/// Aviso que ha tocado y se muestra como alerta dentro de la app.
+@derive(Eq, Show)
+pub struct Alert {
+    pub key: str
+    pub title: str
+    pub at_minute: u16
+    pub done: bool
+}
+
+/// Id de host para el tick periódico (`Cmds.timeout`).
+pub const TICK_REQ: u32 = 7_001u32
 
 pub struct State {
     pub tab: Tab
     pub today: str
     pub now: i64
+    pub local_minute: u16
+    pub alerts: Vec<Alert>
+    pub fired: Vec<str>
     pub session: Option<Session>
     pub exercises: Vec<Exercise>
     pub records: Vec<SetRow>
@@ -290,6 +307,9 @@ pub fn initial_state() -> State {
         tab: .Today,
         today: "",
         now: 0i64,
+        local_minute: 0u16,
+        alerts: [],
+        fired: [],
         session: .None,
         exercises: [],
         records: [],
@@ -769,8 +789,15 @@ pub fn error_message(body: str, status: u32) -> str {
 // --- Aplicar el resumen recibido ---
 
 pub fn apply_overview(mut s: State, move ov: Overview) {
+    let new_today = ov.today.clone()
+    let day_changed = s.loaded && s.today != new_today
     s.today = ov.today
     s.now = ov.now
+    s.local_minute = ov.local_minute
+    if day_changed {
+        s.alerts.clear()
+        s.fired.clear()
+    }
     s.session = ov.session
     s.exercises = ov.exercises
     s.records = ov.records
@@ -789,6 +816,32 @@ pub fn apply_overview(mut s: State, move ov: Overview) {
     if s.rem_slug.is_empty() || !has_exercise(s.exercises.view_of(), s.rem_slug) {
         s.rem_slug = first_prescribable_slug(s.exercises.view_of())
     }
+    // Avisos cuyo minuto ya ha llegado: alerta dentro de la app, una vez por aviso y día.
+    let upcoming_snapshot = s.upcoming.clone()
+    for u in upcoming_snapshot {
+        if u.at_minute <= s.local_minute {
+            let key = "${s.today}:${u.reminder_id}:${u.at_minute}"
+            if !s.fired.contains(key) {
+                s.fired.push(key.clone())
+                s.alerts.push(Alert { key, title: u.title.clone(), at_minute: u.at_minute, done: false })
+            }
+        }
+    }
+}
+
+/// Programa el siguiente tick justo después del cambio de minuto local.
+pub fn schedule_tick(s: State, mut cmds: web.Cmds<Msg>) {
+    let sec = s.now % 60i64
+    let sec_ok: i64 = if sec < 0i64 { 0i64 } else { sec }
+    let wait = (60i64 - sec_ok) * 1_000i64 + 400i64
+    let clamped = if wait < 1_000i64 {
+        1_000i64
+    } else if wait > 61_000i64 {
+        61_000i64
+    } else {
+        wait
+    }
+    cmds.timeout(TICK_REQ, clamped.to_u32())
 }
 
 pub fn after_success(mut s: State, pending: Pending) {
@@ -841,6 +894,7 @@ pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
             cmds.fetch_get(s.req_id, "/api/overview")
         }
     }
+    schedule_tick(s, mut cmds)
 }
 
 pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
@@ -856,6 +910,11 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             }
         }
         .DismissFlash => s.flash = ""
+        .DismissAlert(index) => {
+            if index < s.alerts.len() {
+                s.alerts[index].done = true
+            }
+        }
         .StartSession => {
             if begin_request(mut s, mut cmds, .Start, "Sesión de hoy lista.") {
                 cmds.fetch_req(s.req_id, "POST", "/api/session/start", std.json.encode(StartBody { note: "" }))
@@ -1002,6 +1061,17 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
                 s.load_error = message
             } else {
                 s.action_error = message
+            }
+            true
+        }
+        .Timeout(id) if id == TICK_REQ => {
+            // Tick de cada minuto: vuelve a programarse y refresca el resumen para
+            // detectar avisos nuevos o cambios hechos desde otro dispositivo.
+            schedule_tick(s, mut cmds)
+            if !s.busy {
+                if begin_request(mut s, mut cmds, .Overview, "") {
+                    cmds.fetch_get(s.req_id, "/api/overview")
+                }
             }
             true
         }

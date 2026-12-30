@@ -6,7 +6,7 @@
 priv const OVERVIEW_EMPTY: str = """
 {
   "today": "2026-12-30",
-  "now": 1767139200,
+  "now": 1767139200, "local_minute": 0,
   "session": null,
   "exercises": [
     {"slug":"press-militar","name":"Press militar","area":"hombro","status":"avoid","guidance":"Evitar de momento","sets":0,"reps_min":0,"reps_max":0,"duration_min_s":0,"duration_max_s":0,"mobility_min_deg":null,"mobility_max_deg":null},
@@ -29,7 +29,7 @@ priv const OVERVIEW_EMPTY: str = """
 priv const OVERVIEW_WITH_SESSION: str = """
 {
   "today": "2026-12-30",
-  "now": 1767139200,
+  "now": 1767139200, "local_minute": 0,
   "session": {"id":7,"day":"2026-12-30","started_at":1767139200,"finished_at":null,"note":""},
   "exercises": [
     {"slug":"respiracion","name":"Respiración tranquila","area":"general","status":"allowed","guidance":"1–2 minutos","sets":1,"reps_min":0,"reps_max":0,"duration_min_s":60,"duration_max_s":120,"mobility_min_deg":null,"mobility_max_deg":null}
@@ -199,7 +199,7 @@ test "ui: reducer on y notify con peticiones simuladas" {
     assert s.req_id == 1u32 && cmds.host.len() == 1u64
 
     // Llega la respuesta 200 con el resumen actualizado (ahora con 2 series).
-    let next_json = "{\"today\":\"2026-12-30\",\"now\":1767139200,\"session\":{\"id\":7,\"day\":\"2026-12-30\",\"started_at\":1767139200,\"finished_at\":null,\"note\":\"\"},\"exercises\":[{\"slug\":\"respiracion\",\"name\":\"Respiración tranquila\",\"area\":\"general\",\"status\":\"allowed\",\"guidance\":\"\",\"sets\":1,\"reps_min\":0,\"reps_max\":0,\"duration_min_s\":60,\"duration_max_s\":120,\"mobility_min_deg\":null,\"mobility_max_deg\":null}],\"records\":[{\"id\":1,\"session_id\":7,\"exercise_slug\":\"respiracion\",\"set_number\":1,\"reps\":0,\"hold_seconds\":90,\"mobility_deg\":null,\"pain_before\":2,\"pain_after\":1,\"recorded_at\":1767139260,\"note\":\"\"},{\"id\":2,\"session_id\":7,\"exercise_slug\":\"respiracion\",\"set_number\":2,\"reps\":8,\"hold_seconds\":0,\"mobility_deg\":45,\"pain_before\":1,\"pain_after\":3,\"recorded_at\":1767139320,\"note\":\"\"}],\"symptoms\":[],\"reminders\":[],\"upcoming\":[],\"progress\":{\"days\":[],\"total_sessions\":1,\"total_sets\":2,\"days_with_session\":1,\"active_days_last_14\":1}}"
+    let next_json = "{\"today\":\"2026-12-30\",\"now\":1767139200,\"local_minute\":0,\"session\":{\"id\":7,\"day\":\"2026-12-30\",\"started_at\":1767139200,\"finished_at\":null,\"note\":\"\"},\"exercises\":[{\"slug\":\"respiracion\",\"name\":\"Respiración tranquila\",\"area\":\"general\",\"status\":\"allowed\",\"guidance\":\"\",\"sets\":1,\"reps_min\":0,\"reps_max\":0,\"duration_min_s\":60,\"duration_max_s\":120,\"mobility_min_deg\":null,\"mobility_max_deg\":null}],\"records\":[{\"id\":1,\"session_id\":7,\"exercise_slug\":\"respiracion\",\"set_number\":1,\"reps\":0,\"hold_seconds\":90,\"mobility_deg\":null,\"pain_before\":2,\"pain_after\":1,\"recorded_at\":1767139260,\"note\":\"\"},{\"id\":2,\"session_id\":7,\"exercise_slug\":\"respiracion\",\"set_number\":2,\"reps\":8,\"hold_seconds\":0,\"mobility_deg\":45,\"pain_before\":1,\"pain_after\":3,\"recorded_at\":1767139320,\"note\":\"\"}],\"symptoms\":[],\"reminders\":[],\"upcoming\":[],\"progress\":{\"days\":[],\"total_sessions\":1,\"total_sets\":2,\"days_with_session\":1,\"active_days_last_14\":1}}"
     let reply = web.HostEvent.FetchOk(1u32, web.FetchReply { status: 200u32, body: next_json })
     let _ = notify(mut s, reply, mut cmds)
     assert !s.busy && s.pending == .None && s.flash == "Serie registrada."
@@ -290,6 +290,7 @@ test "ui: draw renderiza las cinco pantallas sin romperse" {
         }
         if t == .Reminders {
             assert th.contains("Nuevo aviso") && th.contains("Crear aviso") && th.contains("Tus avisos")
+            assert th.contains("Push en el móvil") && th.contains("Activar push en este dispositivo") && th.contains("data-rehab-push-status")
         }
     }
 }
@@ -318,4 +319,85 @@ test "ui: gráfica de progreso (barras y línea de dolor)" {
     draw(s, mut v)
     let html = v.render_html(.Static)
     assert html.contains("chart__line") && html.contains("14,66 36,38") && html.contains("series totales")
+}
+
+test "ui: los avisos saltan a su minuto, una sola vez, y se pueden descartar" {
+    let due_json = "{\"today\":\"2026-12-30\",\"now\":1767153900,\"local_minute\":540,\"session\":null,\"exercises\":[],\"records\":[],\"symptoms\":[],\"reminders\":[{\"id\":1,\"title\":\"Pausa ergonómica\",\"kind\":\"pause\",\"enabled\":true,\"exercise_slug\":null,\"daily_at_minute\":null,\"every_minutes\":20,\"window_from\":540,\"window_to\":1080}],\"upcoming\":[{\"reminder_id\":1,\"title\":\"Pausa ergonómica\",\"at_minute\":540},{\"reminder_id\":2,\"title\":\"Caminar\",\"at_minute\":600}],\"progress\":{\"days\":[],\"total_sessions\":0,\"total_sets\":0,\"days_with_session\":0,\"active_days_last_14\":0}}"
+    let s = initial_state()
+    let ov1 = std.json.decode<Overview>(due_json)?
+    apply_overview(mut s, move ov1)
+    assert s.local_minute == 540u16 && s.now == 1767153900i64
+    assert s.alerts.len() == 1u64
+    assert s.alerts[0].key == "2026-12-30:1:540" && s.alerts[0].title == "Pausa ergonómica"
+    assert s.alerts[0].at_minute == 540u16 && !s.alerts[0].done
+    assert s.fired.len() == 1u64
+
+    // La misma respuesta otra vez no duplica la alerta.
+    let ov2 = std.json.decode<Overview>(due_json)?
+    apply_overview(mut s, move ov2)
+    assert s.alerts.len() == 1u64 && s.fired.len() == 1u64
+
+    // La alerta se pinta con atributos para que pwa.js dispare la notificación del sistema.
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("data-rehab-alert=\"2026-12-30:1:540\"") && html.contains("Pausa ergonómica") && html.contains("⏰")
+
+    // "Hecho" la descarta.
+    let cmds = web.Cmds.new<Msg>()
+    let _ = on(mut s, .DismissAlert(0u64), web.Event.empty(), mut cmds)
+    assert s.alerts[0].done
+    let v2 = web.View.new<Msg>()
+    draw(s, mut v2)
+    assert !v2.render_html(.Static).contains("data-rehab-alert")
+
+    // Un minuto después llega el aviso de las 10:00.
+    let later_json = "{\"today\":\"2026-12-30\",\"now\":1767157200,\"local_minute\":600,\"session\":null,\"exercises\":[],\"records\":[],\"symptoms\":[],\"reminders\":[{\"id\":2,\"title\":\"Caminar\",\"kind\":\"exercise\",\"enabled\":true,\"exercise_slug\":\"caminar\",\"daily_at_minute\":600,\"every_minutes\":null,\"window_from\":null,\"window_to\":null}],\"upcoming\":[{\"reminder_id\":2,\"title\":\"Caminar\",\"at_minute\":600}],\"progress\":{\"days\":[],\"total_sessions\":0,\"total_sets\":0,\"days_with_session\":0,\"active_days_last_14\":0}}"
+    let ov3 = std.json.decode<Overview>(later_json)?
+    apply_overview(mut s, move ov3)
+    assert s.alerts.len() == 2u64 && s.alerts[1].title == "Caminar" && !s.alerts[1].done
+    assert s.alerts[1].key == "2026-12-30:2:600"
+
+    // Al día siguiente se limpian alertas y claves disparadas; el aviso vuelve a saltar.
+    let next_day_json = "{\"today\":\"2026-12-31\",\"now\":1767240300,\"local_minute\":540,\"session\":null,\"exercises\":[],\"records\":[],\"symptoms\":[],\"reminders\":[],\"upcoming\":[{\"reminder_id\":1,\"title\":\"Pausa ergonómica\",\"at_minute\":540}],\"progress\":{\"days\":[],\"total_sessions\":0,\"total_sets\":0,\"days_with_session\":0,\"active_days_last_14\":0}}"
+    let ov4 = std.json.decode<Overview>(next_day_json)?
+    apply_overview(mut s, move ov4)
+    assert s.alerts.len() == 1u64 && s.alerts[0].key == "2026-12-31:1:540" && !s.alerts[0].done
+    assert s.fired.len() == 1u64
+}
+
+test "ui: tick periódico refresca el resumen y se reprograma" {
+    let s = load_state(OVERVIEW_WITH_SESSION)
+    let cmds = web.Cmds.new<Msg>()
+    let _ = notify(mut s, web.HostEvent.Timeout(TICK_REQ), mut cmds)
+    // 2 comandos de host: nuevo timeout + fetch del resumen.
+    assert cmds.host.len() == 2u64 && s.busy && s.pending == .Overview && s.req_seq == 1u32
+    // Con una petición en vuelo el tick solo se reprograma.
+    let cmds2 = web.Cmds.new<Msg>()
+    let _ = notify(mut s, web.HostEvent.Timeout(TICK_REQ), mut cmds2)
+    assert cmds2.host.len() == 1u64 && s.req_seq == 1u32
+
+    // init programa el tick aunque el estado ya esté cargado (no relanza fetch).
+    let s2 = load_state(OVERVIEW_WITH_SESSION)
+    let cmds3 = web.Cmds.new<Msg>()
+    init(mut s2, mut cmds3)
+    assert cmds3.host.len() == 2u64 && s2.tab == .Today && !s2.busy
+
+    // Un timeout de otro req_id se ignora.
+    let cmds4 = web.Cmds.new<Msg>()
+    assert !notify(mut s2, web.HostEvent.Timeout(1u32), mut cmds4)
+    assert cmds4.host.len() == 0u64
+}
+
+test "ui: el estado sin conexión muestra error y reintento" {
+    let s = initial_state()
+    let cmds = web.Cmds.new<Msg>()
+    init(mut s, mut cmds)
+    assert s.busy && s.pending == .Overview && cmds.host.len() == 3u64
+    let _ = notify(mut s, web.HostEvent.FetchErr(s.req_id, "sin red"), mut cmds)
+    assert !s.busy && !s.loaded && s.load_error.contains("sin red")
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("Reintentar") && html.contains("Rehab")
 }

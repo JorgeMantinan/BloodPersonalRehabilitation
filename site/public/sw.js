@@ -1,6 +1,7 @@
 // Service worker de Rehab: cachea la shell (HTML, iconos, manifest) y los
 // assets con hash (CSS, WASM, runtime). Las llamadas a /api/* siempre van a la red.
-const VERSION = "rehab-v1";
+// También recibe Web Push (cuando hay HTTPS + suscripción) y abre/enfoca la app.
+const VERSION = "rehab-v2";
 const CORE = [
   "/",
   "/manifest.webmanifest",
@@ -12,7 +13,10 @@ const CORE = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(VERSION).then((cache) => cache.addAll(CORE)).then(() => self.skipWaiting())
+    caches
+      .open(VERSION)
+      .then((cache) => cache.addAll(CORE))
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -56,6 +60,51 @@ self.addEventListener("fetch", (event) => {
         }
         return res;
       });
+    })
+  );
+});
+
+// Web Push: payload JSON { title, body, tag } o texto plano.
+self.addEventListener("push", (event) => {
+  let data = { title: "Rehab", body: "Es la hora de tu aviso.", tag: "rehab" };
+  try {
+    if (event.data) {
+      const text = event.data.text();
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === "object") {
+          if (parsed.title) data.title = String(parsed.title);
+          if (parsed.body) data.body = String(parsed.body);
+          if (parsed.tag) data.tag = String(parsed.tag);
+        } else {
+          data.body = text;
+        }
+      } catch (e) {
+        data.body = text;
+      }
+    }
+  } catch (e) {}
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      tag: data.tag,
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      vibrate: [200, 100, 200],
+      requireInteraction: true,
+      data: { url: "/" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ("focus" in client) return client.focus();
+      }
+      if (self.clients.openWindow) return self.clients.openWindow("/");
     })
   );
 });
