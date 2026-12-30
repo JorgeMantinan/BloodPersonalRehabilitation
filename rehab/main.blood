@@ -130,8 +130,10 @@ pub fn main() fails { std.sys.IoError, sql.Error, PushError } {
         }
         let opts = parse_options(args)
 
-        let parent = std.path.parent(opts.db) ?? "."
-        std.sys.Fs.make_dir_all(parent)?
+        let parent = std.path.parent_in(std.path.host_flavor(), opts.db) ?? ""
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent)?
+        }
         let dist_ok = std.sys.Fs.exists(opts.dist) catch {
             std.sys.IoError { .. } => false,
         }
