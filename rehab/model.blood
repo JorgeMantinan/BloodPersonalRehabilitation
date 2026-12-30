@@ -1,0 +1,579 @@
+﻿namespace rehab
+
+// Modelo de dominio de la app de rehabilitación (Fase 1).
+//
+// Los campos salen de los documentos reales de `data/` (guía cervical C6,
+// hombro y mano + propuestas de ejercicios): estados de cada ejercicio
+// (permitido / probar / posponer / evitar), dosis (series, repeticiones,
+// duración, rango de movilidad), sesiones diarias, registros de series,
+// registro de síntomas para la consulta y avisos. El catálogo personal vive
+// en `data/` (ignorado por git); este archivo solo define el modelo y sus
+// invariantes.
+
+/// Error de validación del dominio.
+@derive(Eq, Show)
+pub enum Error {
+    Invalid { field: str, reason: str }
+}
+
+priv fn reject(field: str, reason: str) -> Error {
+    Error.Invalid { field: field.clone(), reason: reason.clone() }
+}
+
+/// Zona del cuerpo a la que pertenece un ejercicio.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Area {
+    Cervical
+    Hombro
+    Mano
+    Core
+    Piernas
+    General
+}
+
+priv fn area_code(a: Area) -> str {
+    match a {
+        .Cervical => "cervical"
+        .Hombro => "hombro"
+        .Mano => "mano"
+        .Core => "core"
+        .Piernas => "piernas"
+        .General => "general"
+    }
+}
+
+priv fn area_from_code(code: str) -> Area fails { Error } {
+    match code {
+        "cervical" => .Cervical
+        "hombro" => .Hombro
+        "mano" => .Mano
+        "core" => .Core
+        "piernas" => .Piernas
+        "general" => .General
+        _ => fail reject("area", "zona desconocida")
+    }
+}
+
+/// Situación de un ejercicio según la guía y las propuestas.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Status {
+    /// Actividad provisional permitida sin condición especial.
+    Allowed
+    /// Probar, con o sin condición (ver `Exercise.guidance`).
+    Trial
+    /// Posponer hasta la valoración profesional.
+    Postpone
+    /// Evitar de momento.
+    Avoid
+}
+
+priv fn status_code(s: Status) -> str {
+    match s {
+        .Allowed => "allowed"
+        .Trial => "trial"
+        .Postpone => "postpone"
+        .Avoid => "avoid"
+    }
+}
+
+priv fn status_from_code(code: str) -> Status fails { Error } {
+    match code {
+        "allowed" => .Allowed
+        "trial" => .Trial
+        "postpone" => .Postpone
+        "avoid" => .Avoid
+        _ => fail reject("status", "estado desconocido")
+    }
+}
+
+/// Un ejercicio solo se pauta si está permitido o en prueba.
+priv fn status_is_prescribable(s: Status) -> bool {
+    s is .Allowed | .Trial
+}
+
+/// Ejercicio del catálogo.
+///
+/// `sets == 0` con `reps_max == 0` y `duration_max_s == 0` es una actividad
+/// libre guiada por tolerancia (p. ej. caminar). Si `mobility_min_deg` y
+/// `mobility_max_deg` están presentes, ambos lo están y son el rango de
+/// movilidad en grados (0..=180).
+@derive(Eq, Show, sql.Row)
+pub struct Exercise {
+    pub slug: str
+    pub name: str
+    pub area: Area
+    pub status: Status
+    pub guidance: str = ""
+    pub sets: u64 = 0
+    pub reps_min: u64 = 0
+    pub reps_max: u64 = 0
+    pub duration_min_s: u64 = 0
+    pub duration_max_s: u64 = 0
+    pub mobility_min_deg: Option<u16> = .None
+    pub mobility_max_deg: Option<u16> = .None
+}
+
+priv fn exercise_is_prescribable(e: Exercise) -> bool {
+    status_is_prescribable(e.status)
+}
+
+priv fn validate_mobility(lo: Option<u16>, hi: Option<u16>) fails { Error } {
+    match (lo, hi) {
+        (.None, .None) => ()
+        (.Some(a), .Some(b)) => {
+            if a > b {
+                fail reject("mobility", "min_deg mayor que max_deg")
+            }
+            if b > 180 {
+                fail reject("mobility", "max_deg mayor que 180")
+            }
+        }
+        _ => fail reject("mobility", "min_deg y max_deg deben ir juntos")
+    }
+}
+
+priv fn validate_slug(slug: str) fails { Error } {
+    if slug.is_empty() {
+        fail reject("slug", "vacío")
+    }
+    if slug.len() > 64 {
+        fail reject("slug", "más de 64 bytes")
+    }
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok {
+            fail reject("slug", "solo minúsculas ASCII, dígitos, '-' y '_'")
+        }
+    }
+}
+
+priv fn validate_exercise(e: Exercise) fails { Error } {
+    validate_slug(e.slug)?
+    if e.name.trim().is_empty() {
+        fail reject("name", "vacío")
+    }
+    validate_mobility(e.mobility_min_deg, e.mobility_max_deg)?
+    if e.sets == 0 {
+        if e.reps_max != 0 || e.reps_min != 0 || e.duration_min_s != 0 || e.duration_max_s != 0 {
+            fail reject("sets", "sin series no puede haber repeticiones ni duración")
+        }
+    } else if e.reps_max == 0 && e.duration_max_s == 0 && e.mobility_min_deg.is_none() {
+        fail reject("sets", "con series hace falta repeticiones, duración o rango de movilidad")
+    }
+    if e.reps_max == 0 {
+        if e.reps_min != 0 {
+            fail reject("reps", "reps_min sin reps_max")
+        }
+    } else if e.reps_min == 0 || e.reps_min > e.reps_max {
+        fail reject("reps", "se espera 1 <= reps_min <= reps_max")
+    }
+    if e.duration_max_s == 0 {
+        if e.duration_min_s != 0 {
+            fail reject("duration", "duration_min_s sin duration_max_s")
+        }
+    } else if e.duration_min_s == 0 || e.duration_min_s > e.duration_max_s {
+        fail reject("duration", "se espera 1 <= duration_min_s <= duration_max_s")
+    }
+    if e.status is .Postpone | .Avoid {
+        if e.guidance.trim().is_empty() {
+            fail reject("guidance", "posponer o evitar exige motivo")
+        }
+    }
+}
+
+/// Sesión diaria de ejercicios (como máximo una por día).
+@derive(Eq, Show, sql.Row)
+pub struct Session {
+    pub id: i64
+    pub day: str
+    pub started_at: i64
+    pub finished_at: Option<i64> = .None
+    pub note: str = ""
+}
+
+priv fn validate_day(day: str) fails { Error } {
+    let _ = std.time.parse_date(day) catch { _ => fail reject("day", "fecha YYYY-MM-DD inválida") }
+}
+
+priv fn validate_session(s: Session) fails { Error } {
+    validate_day(s.day)?
+    if s.started_at < 0 {
+        fail reject("started_at", "timestamp negativo")
+    }
+    if s.finished_at is .Some(t) {
+        if t < s.started_at {
+            fail reject("finished_at", "anterior a started_at")
+        }
+    }
+}
+
+/// Día calendario UTC (YYYY-MM-DD) de un instante en segundos Unix.
+priv fn day_of(ts_seconds: i64) -> str {
+    let ts = std.time.Timestamp { ns: ts_seconds * 1_000_000_000i64 }
+    std.time.format_date(std.time.utc(ts).date)
+}
+
+/// Registro de una serie ejecutada dentro de una sesión.
+///
+/// `reps` y `hold_seconds` pueden ser 0; `mobility_deg` guarda los grados
+/// alcanzados cuando el ejercicio es de movilidad. `pain_before` y
+/// `pain_after` son dolor 0..=10 (escala EVA).
+@derive(Eq, Show, sql.Row)
+pub struct SetRecord {
+    pub id: i64
+    pub session_id: i64
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64 = 0
+    pub hold_seconds: u64 = 0
+    pub mobility_deg: Option<u16> = .None
+    pub pain_before: u8 = 0
+    pub pain_after: u8 = 0
+    pub recorded_at: i64 = 0
+    pub note: str = ""
+}
+
+priv fn validate_set_record(r: SetRecord) fails { Error } {
+    validate_slug(r.exercise_slug)?
+    if r.set_number == 0 {
+        fail reject("set_number", "empieza en 1")
+    }
+    if r.pain_before > 10 {
+        fail reject("pain_before", "fuera de 0..=10")
+    }
+    if r.pain_after > 10 {
+        fail reject("pain_after", "fuera de 0..=10")
+    }
+    if r.mobility_deg is .Some(d) && d > 180 {
+        fail reject("mobility_deg", "mayor que 180")
+    }
+    if r.recorded_at < 0 {
+        fail reject("recorded_at", "timestamp negativo")
+    }
+}
+
+/// Tarea que se estaba haciendo cuando apareció el síntoma.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Task {
+    Keyboard
+    Mouse
+    Other
+    Rest
+}
+
+priv fn task_code(t: Task) -> str {
+    match t {
+        .Keyboard => "keyboard"
+        .Mouse => "mouse"
+        .Other => "other"
+        .Rest => "rest"
+    }
+}
+
+priv fn task_from_code(code: str) -> Task fails { Error } {
+    match code {
+        "keyboard" => .Keyboard
+        "mouse" => .Mouse
+        "other" => .Other
+        "rest" => .Rest
+        _ => fail reject("task", "tarea desconocida")
+    }
+}
+
+/// Cambio de la hinchazón del índice respecto a la mañana anterior.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Swelling {
+    Unchanged
+    More
+    Less
+}
+
+priv fn swelling_code(s: Swelling) -> str {
+    match s {
+        .Unchanged => "unchanged"
+        .More => "more"
+        .Less => "less"
+    }
+}
+
+priv fn swelling_from_code(code: str) -> Swelling fails { Error } {
+    match code {
+        "unchanged" => .Unchanged
+        "more" => .More
+        "less" => .Less
+        _ => fail reject("swelling", "cambio desconocido")
+    }
+}
+
+/// Anotación para la consulta clínica: cuándo aumenta el dolor, cuánto dura,
+/// si cambia la hinchazón, qué tarea lo provocó y si hay hormigueo o cambios
+/// de fuerza.
+@derive(Eq, Show, sql.Row)
+pub struct SymptomEntry {
+    pub id: i64
+    pub recorded_at: i64
+    pub pain_level: u8
+    pub pain_minutes: u64 = 0
+    pub swelling: Option<Swelling> = .None
+    pub task: Task = .Rest
+    pub tingling: bool = false
+    pub weakness: bool = false
+    pub note: str = ""
+}
+
+priv fn validate_symptom(s: SymptomEntry) fails { Error } {
+    if s.pain_level > 10 {
+        fail reject("pain_level", "fuera de 0..=10")
+    }
+    if s.recorded_at < 0 {
+        fail reject("recorded_at", "timestamp negativo")
+    }
+}
+
+/// Señales de urgencia de la guía (sección 7). Si alguna es cierta, no se
+/// espera a la cita programada.
+@derive(Copy, Eq, Show, Default)
+pub struct RedFlags {
+    pub finger_red_or_hot: bool = false
+    pub rapid_swelling: bool = false
+    pub fever: bool = false
+    pub severe_pain: bool = false
+    pub new_weakness: bool = false
+    pub loss_of_dexterity: bool = false
+    pub balance_or_gait_problem: bool = false
+    pub significant_sensory_loss: bool = false
+}
+
+priv fn red_flags_any(f: RedFlags) -> bool {
+    f.finger_red_or_hot
+        || f.rapid_swelling
+        || f.fever
+        || f.severe_pain
+        || f.new_weakness
+        || f.loss_of_dexterity
+        || f.balance_or_gait_problem
+        || f.significant_sensory_loss
+}
+
+/// Tipo de aviso.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum ReminderKind {
+    Exercise
+    Pause
+}
+
+priv fn reminder_kind_code(k: ReminderKind) -> str {
+    match k {
+        .Exercise => "exercise"
+        .Pause => "pause"
+    }
+}
+
+priv fn reminder_kind_from_code(code: str) -> ReminderKind fails { Error } {
+    match code {
+        "exercise" => .Exercise
+        "pause" => .Pause
+        _ => fail reject("kind", "tipo de aviso desconocido")
+    }
+}
+
+/// Aviso de horario: una vez al día a un minuto concreto, o cada N minutos
+/// dentro de una ventana local (p. ej. pausa ergonómica cada 20–30 min).
+@derive(Eq, Show, sql.Row)
+pub struct Reminder {
+    pub id: i64
+    pub title: str
+    pub kind: ReminderKind
+    pub enabled: bool = true
+    pub exercise_slug: Option<str> = .None
+    pub daily_at_minute: Option<u16> = .None
+    pub every_minutes: Option<u16> = .None
+    pub window_from: Option<u16> = .None
+    pub window_to: Option<u16> = .None
+}
+
+priv fn validate_minute(label: str, m: u16) fails { Error } {
+    if m >= 1440 {
+        fail reject(label, "minuto del día fuera de 0..=1439")
+    }
+}
+
+priv fn validate_reminder(r: Reminder) fails { Error } {
+    if r.title.trim().is_empty() {
+        fail reject("title", "vacío")
+    }
+    if r.kind is .Exercise {
+        match r.exercise_slug {
+            .Some(slug) => validate_slug(slug)?
+            .None => fail reject("exercise_slug", "un aviso de ejercicio lo exige")
+        }
+    } else if r.exercise_slug is .Some(_) {
+        fail reject("exercise_slug", "solo aplica a avisos de ejercicio")
+    }
+    if r.daily_at_minute is .Some(m) {
+        validate_minute("daily_at_minute", m)?
+        if r.every_minutes is .Some(_) || r.window_from is .Some(_) || r.window_to is .Some(_) {
+            fail reject("schedule", "diario y por intervalo son excluyentes")
+        }
+    } else {
+        let .Some(every) = r.every_minutes else { fail reject("schedule", "falta daily_at_minute o every_minutes") }
+        let .Some(from) = r.window_from else { fail reject("window_from", "falta el inicio de la ventana") }
+        let .Some(to) = r.window_to else { fail reject("window_to", "falta el fin de la ventana") }
+        if every == 0 {
+            fail reject("every_minutes", "debe ser >= 1")
+        }
+        validate_minute("window_from", from)?
+        if to == 0 || to > 1440 {
+            fail reject("window_to", "fuera de 1..=1440")
+        }
+        if from >= to {
+            fail reject("window", "window_from debe ser menor que window_to")
+        }
+    }
+}
+
+/// Siguiente disparo del aviso en minutos del día local (0..=1439), buscando
+/// desde `now_minute` (0..=1439) inclusive. `None` si ya no toca hoy, está
+/// desactivado o `now_minute` está fuera del día.
+priv fn next_trigger(r: Reminder, now_minute: u16) -> Option<u16> {
+    if !r.enabled || now_minute >= 1440 {
+        return .None
+    }
+    match r.daily_at_minute {
+        .Some(at) => {
+            if at >= now_minute {
+                .Some(at)
+            } else {
+                .None
+            }
+        }
+        .None => {
+            let .Some(every) = r.every_minutes else { return .None }
+            let .Some(from) = r.window_from else { return .None }
+            let .Some(to) = r.window_to else { return .None }
+            if every == 0 || from >= to || to > 1440 {
+                return .None
+            }
+            if now_minute <= from {
+                return .Some(from)
+            }
+            let every64 = every.to_u64()
+            let from64 = from.to_u64()
+            let to64 = to.to_u64()
+            let now64 = now_minute.to_u64()
+            let delta = now64 - from64
+            let steps = (delta + every64 - 1) / every64
+            let t = from64 + steps * every64
+            if t <= to64 && t < 1440 {
+                .Some(t.to_u16())
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// Minutos locales del día (0..=1439) de un instante en segundos Unix con un
+/// desplazamiento UTC en segundos (puede ser negativo).
+priv fn minute_of_day_local(ts_seconds: i64, utc_offset_seconds: i64) -> u16 {
+    let day_s = 86_400i64
+    let shifted = ts_seconds + utc_offset_seconds
+    let of_day = ((shifted % day_s) + day_s) % day_s
+    (of_day / 60i64).to_u16()
+}
+
+/// Aviso que toca en un minuto concreto del día.
+@derive(Eq, Show)
+pub struct Upcoming {
+    pub reminder_id: i64
+    pub title: str
+    pub at_minute: u16
+}
+
+// --- Persistencia (sql): códigos de texto para los enums del dominio ---
+
+impl sql.FromVal for Area {
+    fn from_val(v: sql.Val) -> Area fails { sql.Error } {
+        match v {
+            .Text(s) => area_from_code(s) catch { _ => fail sql.Error.Decode }
+            _ => fail sql.Error.Decode
+        }
+    }
+}
+
+impl sql.ToVal for Area {
+    fn to_val(v: Area) -> sql.Val fails { sql.Error } { sql.Val.Text(area_code(v)) }
+}
+
+impl sql.Param for Area {
+    fn write_sql(x: Area, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Status {
+    fn from_val(v: sql.Val) -> Status fails { sql.Error } {
+        match v {
+            .Text(s) => status_from_code(s) catch { _ => fail sql.Error.Decode }
+            _ => fail sql.Error.Decode
+        }
+    }
+}
+
+impl sql.ToVal for Status {
+    fn to_val(v: Status) -> sql.Val fails { sql.Error } { sql.Val.Text(status_code(v)) }
+}
+
+impl sql.Param for Status {
+    fn write_sql(x: Status, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Task {
+    fn from_val(v: sql.Val) -> Task fails { sql.Error } {
+        match v {
+            .Text(s) => task_from_code(s) catch { _ => fail sql.Error.Decode }
+            _ => fail sql.Error.Decode
+        }
+    }
+}
+
+impl sql.ToVal for Task {
+    fn to_val(v: Task) -> sql.Val fails { sql.Error } { sql.Val.Text(task_code(v)) }
+}
+
+impl sql.Param for Task {
+    fn write_sql(x: Task, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Swelling {
+    fn from_val(v: sql.Val) -> Swelling fails { sql.Error } {
+        match v {
+            .Text(s) => swelling_from_code(s) catch { _ => fail sql.Error.Decode }
+            _ => fail sql.Error.Decode
+        }
+    }
+}
+
+impl sql.ToVal for Swelling {
+    fn to_val(v: Swelling) -> sql.Val fails { sql.Error } { sql.Val.Text(swelling_code(v)) }
+}
+
+impl sql.Param for Swelling {
+    fn write_sql(x: Swelling, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for ReminderKind {
+    fn from_val(v: sql.Val) -> ReminderKind fails { sql.Error } {
+        match v {
+            .Text(s) => reminder_kind_from_code(s) catch { _ => fail sql.Error.Decode }
+            _ => fail sql.Error.Decode
+        }
+    }
+}
+
+impl sql.ToVal for ReminderKind {
+    fn to_val(v: ReminderKind) -> sql.Val fails { sql.Error } { sql.Val.Text(reminder_kind_code(v)) }
+}
+
+impl sql.Param for ReminderKind {
+    fn write_sql(x: ReminderKind, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
