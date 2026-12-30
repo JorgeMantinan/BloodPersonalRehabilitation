@@ -109,7 +109,17 @@ Infraestructura creada en AWS (cuenta `499043705944`, región `eu-north-1`, perf
 - **Siguiente paso:** seguir cazando con mínimo reproducible; meta ~1 issue nuevo cada 2 semanas en `anomalyco/blood`. Los bugs de `blood-web` que no estén ya en `anomalyco/blood-web` se reportan allí.
 - **Extra de la Fase 5:** `main.blood` crea el directorio de la BD con `std.path.parent_in(host_flavor, ...)` (rutas Windows con `\` o BD sin carpeta, p. ej. `--db "data\rehab.db"`).
 
+## Seguridad y privacidad
+
+- **GitHub:** el repositorio es **privado**. Aun así, `data/` (documentos personales, `data/rehab.db` con la clave privada VAPID y tus datos de salud) sigue ignorado por git y nunca debe committearse; no hay credenciales AWS, tokens ni claves privadas en los archivos versionados (las credenciales AWS se leen en tiempo de ejecución con `aws configure export-credentials --profile manti`).
+- **Servidor sin login de usuario:** está pensado para tu red personal. Con Tailscale Serve expone solo dentro de tu tailnet (`tailnet only`, no Funnel público); si no usas el acceso directo por LAN, arranca con `--host 127.0.0.1` para que solo escuche en loopback (Tailscale Serve ya proxya a `127.0.0.1:8090`). Cualquier dispositivo de tu LAN/tailnet que conozca la URL puede usar la API, así que no la publiques fuera de ahí.
+- **Endurecimiento HTTP (Fase 5):** se valida la cabecera `Host` (solo `localhost`, IPs literales LAN/Tailscale y dominios `*.ts.net`) para frenar *DNS rebinding*, y todo `POST` a `/api/*` exige `Content-Type: application/json` (si no, `415 Unsupported Media Type`) para bloquear CSRF desde webs maliciosas o formularios. La SPA envía ya ese `Content-Type`.
+- **XSS:** la SPA renderiza los textos del usuario (avisos, bugs, respuestas RAG) escapados con `v.text`; verificado en Chrome headless con títulos que contienen `<img onerror>`/`<script>`. El service worker no cachea `/api/*`.
+- **Recomendado:** no uses `tailscale funnel` ni publiques el puerto 8090 en el router; mantén el repo privado si incluyes notas de infraestructura (IDs de cuenta/recursos, hostname de Tailscale, nombre de perfil de AWS).
+
 ## API JSON (las mutaciones devuelven el resumen actualizado)
+
+> Los `POST` a `/api/*` requieren `Content-Type: application/json` (415 si falta) y una cabecera `Host` permitida (400 si no). Ejemplo: `curl -H "Content-Type: application/json" -d '{"question":"..."}' .../api/ask`.
 
 | Método y ruta | Cuerpo | Efecto |
 |---|---|---|
@@ -139,13 +149,14 @@ Infraestructura creada en AWS (cuenta `499043705944`, región `eu-north-1`, perf
 ```powershell
 blood check   # espacio de trabajo completo
 blood lint    # 0 hallazgos
-blood test    # 58 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + bugs + SPA)
+blood test    # 59 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + bugs + SPA)
 ```
 
 - Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers, `reminder_fires_at`/`due_reminders` y los endpoints `/api/push/*`.
 - Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, alertas al minuto, render de las 5 pantallas, gráfica SVG).
 - Fase 4: `sigv4_tests.blood` valida la firma contra dos vectores fijos (oráculo Node: GET IAM y POST Bedrock con token de sesión) y `rag_tests.blood` el parseo de respuestas con citas, el cuerpo de la petición y los endpoints. Además, verificado en vivo: `/api/ask` contra Bedrock real (respuesta + citas del PDF en ~3-4 s) y en Chrome headless pulsando la pestaña Preguntar.
 - Fase 5: `bugs_tests.blood` cubre semilla, validaciones, CRUD y `/api/bugs`; `webapp/app_tests.blood` cubre el flujo completo de la pestaña Bugs. Verificado en Chrome headless (con BD temporal): alta de bug con HTML en el título sin XSS, limpieza del formulario tras guardar, cambio de estado, enlace al issue, borrado y limpieza de los campos de Registrar tras guardar una serie.
+- Seguridad HTTP: `http_tests.blood` cubre `host_allowed` (DNS rebinding), `is_json_content_type` y el rechazo 400/415 en `dispatch`; verificado en vivo contra Tailscale (`Host *.ts.net` → 200) y con `Host: evil.example` → 400, POST `text/plain`/form → 415, JSON válido → 200, además de la SPA completa en Chrome headless enviando `Content-Type: application/json`.
 - Verificado además a mano: Chrome headless ejecutando la SPA real con alerta visible al minuto programado; sonda contra un mock HTTP en Node que descifró el push (`"Hola push desde Blood"`) y verificó el JWT; preflight contra `fcm.googleapis.com`; y servidor multiplexado respondiendo en ~5 ms con conexiones ociosas abiertas.
 
 ## Notas

@@ -1014,6 +1014,13 @@ pub fn begin_request(mut s: State, mut cmds: web.Cmds<Msg>, pending: Pending, fl
     true
 }
 
+priv fn post_json(mut cmds: web.Cmds<Msg>, req_id: u32, url: str, body: str) {
+    let req = web.FetchReq.new("POST", url)
+    req.header("content-type", "application/json")
+    req.body = body.clone()
+    cmds.fetch(req_id, req)
+}
+
 pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
     cmds.set_title("Rehab")
     s.tab = .Today
@@ -1050,7 +1057,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         }
         .StartSession => {
             if begin_request(mut s, mut cmds, .Start, "Sesión de hoy lista.") {
-                cmds.fetch_req(s.req_id, "POST", "/api/session/start", std.json.encode(StartBody { note: "" }))
+                post_json(mut cmds, s.req_id, "/api/session/start", std.json.encode(StartBody { note: "" }))
             }
         }
         .FinishSession => {
@@ -1059,7 +1066,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 return true
             }
             if begin_request(mut s, mut cmds, .Finish, "Sesión cerrada.") {
-                cmds.fetch_req(s.req_id, "POST", "/api/session/finish", std.json.encode(FinishBody { session_id: sess.id }))
+                post_json(mut cmds, s.req_id, "/api/session/finish", std.json.encode(FinishBody { session_id: sess.id }))
             }
         }
         .PreselectExercise(index) => {
@@ -1096,7 +1103,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                     let body = record_body(sess.id, move input)
                     if begin_request(mut s, mut cmds, .RecordForm, "Serie registrada.") {
                         s.rec_error = ""
-                        cmds.fetch_req(s.req_id, "POST", "/api/records", body)
+                        post_json(mut cmds, s.req_id, "/api/records", body)
                     }
                 }
             }
@@ -1115,7 +1122,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                     let body = symptom_body(move input)
                     if begin_request(mut s, mut cmds, .SymptomForm, "Síntoma anotado.") {
                         s.sym_error = ""
-                        cmds.fetch_req(s.req_id, "POST", "/api/symptoms", body)
+                        post_json(mut cmds, s.req_id, "/api/symptoms", body)
                     }
                 }
             }
@@ -1135,19 +1142,19 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                     let body = reminder_body(move input)
                     if begin_request(mut s, mut cmds, .ReminderForm, "Aviso creado.") {
                         s.rem_error = ""
-                        cmds.fetch_req(s.req_id, "POST", "/api/reminders", body)
+                        post_json(mut cmds, s.req_id, "/api/reminders", body)
                     }
                 }
             }
         }
         .ToggleReminder(id, enabled) => {
             if begin_request(mut s, mut cmds, .ReminderToggle, "Aviso actualizado.") {
-                cmds.fetch_req(s.req_id, "POST", "/api/reminders/toggle", std.json.encode(ToggleBody { id, enabled }))
+                post_json(mut cmds, s.req_id, "/api/reminders/toggle", std.json.encode(ToggleBody { id, enabled }))
             }
         }
         .DeleteReminder(id) => {
             if begin_request(mut s, mut cmds, .ReminderDelete, "Aviso borrado.") {
-                cmds.fetch_req(s.req_id, "POST", "/api/reminders/delete", std.json.encode(IdBody { id }))
+                post_json(mut cmds, s.req_id, "/api/reminders/delete", std.json.encode(IdBody { id }))
             }
         }
         .AskQuestion => s.ask_question = ev.value.clone()
@@ -1156,7 +1163,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 s.ask_error = "Escribe una pregunta."
             } else if begin_request(mut s, mut cmds, .Ask, "") {
                 s.ask_error = ""
-                cmds.fetch_req(s.req_id, "POST", "/api/ask", std.json.encode(AskBody { question: s.ask_question.clone() }))
+                post_json(mut cmds, s.req_id, "/api/ask", std.json.encode(AskBody { question: s.ask_question.clone() }))
             }
         }
         .ReloadBugs => {
@@ -1181,7 +1188,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 s.bug_error = "El enlace al issue debe empezar por https://github.com/."
             } else if begin_request(mut s, mut cmds, .BugCreate, "Candidato guardado.") {
                 s.bug_error = ""
-                cmds.fetch_req(s.req_id, "POST", "/api/bugs", std.json.encode(BugCreateBody {
+                post_json(mut cmds, s.req_id, "/api/bugs", std.json.encode(BugCreateBody {
                     title: s.bug_title.trim().clone(),
                     area: s.bug_area.clone(),
                     status: s.bug_status.clone(),
@@ -1197,7 +1204,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .SetBugStatus(id) => {
             let status = ev.value.clone()
             if begin_request(mut s, mut cmds, .BugStatus, "Estado actualizado.") {
-                cmds.fetch_req(s.req_id, "POST", "/api/bugs/status", std.json.encode(BugStatusBody { id, status }))
+                post_json(mut cmds, s.req_id, "/api/bugs/status", std.json.encode(BugStatusBody { id, status }))
             }
         }
         .SetBugIssue(id) => {
@@ -1205,12 +1212,12 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             if !issue_url.is_empty() && !issue_url.starts_with("https://github.com/") {
                 s.bugs_error = "El enlace al issue debe empezar por https://github.com/."
             } else if begin_request(mut s, mut cmds, .BugIssue, "Enlace guardado.") {
-                cmds.fetch_req(s.req_id, "POST", "/api/bugs/issue", std.json.encode(BugIssueBody { id, issue_url }))
+                post_json(mut cmds, s.req_id, "/api/bugs/issue", std.json.encode(BugIssueBody { id, issue_url }))
             }
         }
         .BugDelete(id) => {
             if begin_request(mut s, mut cmds, .BugDelete, "Candidato borrado.") {
-                cmds.fetch_req(s.req_id, "POST", "/api/bugs/delete", std.json.encode(IdBody { id }))
+                post_json(mut cmds, s.req_id, "/api/bugs/delete", std.json.encode(IdBody { id }))
             }
         }
     }

@@ -28,10 +28,40 @@ test "http: parse_request_head lee método, destino y Content-Length" {
     assert p.method == "POST" && p.target == "/api/records" && p.content_length == 7u64
 
     let .Some(g) = parse_request_head("HEAD / HTTP/1.1\r\nHost: x\r\n\r\n") else { assert false; return }
-    assert g.method == "HEAD" && g.content_length == 0u64
+    assert g.method == "HEAD" && g.content_length == 0u64 && g.host == "x" && g.content_type == ""
 
     assert parse_request_head("") is .None
     assert parse_request_head("solo-una-palabra") is .None
+
+    // Host y Content-Type se guardan para validar DNS rebinding y CSRF.
+    assert h.host == "192.168.1.10:8090" && h.content_type == "application/json"
+}
+
+test "http: Host permitido y Content-Type JSON" {
+    assert host_allowed("localhost:8090")
+    assert host_allowed("127.0.0.1:8090")
+    assert host_allowed("192.168.1.10:8090")
+    assert host_allowed("100.111.81.8:8090")
+    assert host_allowed("[::1]:8090")
+    assert host_allowed("desktop-lmacuop.tail5d62b5.ts.net")
+    assert !host_allowed("evil.example")
+    assert !host_allowed("evil.example:8090")
+    assert !host_allowed("127.0.0.1.evil.example")
+    assert !host_allowed("localhost.evil.example")
+    assert !host_allowed("user@127.0.0.1")
+    assert !host_allowed("")
+    assert !host_allowed("127.0.0.1:abc")
+    assert !host_allowed("127.0.0.1:80:90")
+    assert !host_allowed("[::1]evil")
+    assert !host_allowed("999.1.1.1")
+
+    assert is_json_content_type("application/json")
+    assert is_json_content_type("application/json; charset=utf-8")
+    assert is_json_content_type("APPLICATION/JSON; Charset=UTF-8")
+    assert !is_json_content_type("")
+    assert !is_json_content_type("text/plain; charset=UTF-8")
+    assert !is_json_content_type("application/jsonx")
+    assert !is_json_content_type("application/x-www-form-urlencoded")
 }
 
 test "http: MIME por extensión" {
@@ -108,7 +138,17 @@ priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } {
 }
 
 priv fn req_of(method: str, target: str, body: str) -> HttpReq {
-    HttpReq { method: method.clone(), target: target.clone(), body: body.clone() }
+    HttpReq {
+        method: method.clone(),
+        target: target.clone(),
+        body: body.clone(),
+        host: "127.0.0.1:8090",
+        content_type: "application/json",
+    }
+}
+
+priv fn req_custom(method: str, target: str, body: str, host: str, content_type: str) -> HttpReq {
+    HttpReq { method: method.clone(), target: target.clone(), body: body.clone(), host: host.clone(), content_type: content_type.clone() }
 }
 
 test "http: dispatch sirve el sitio estático y enruta /api/*" {
@@ -154,5 +194,18 @@ test "http: dispatch sirve el sitio estático y enruta /api/*" {
         let created = dispatch(dist, req_of("POST", "/api/session/start", "{\"note\":\"\"}"))
         assert created.status == 200u16
         assert std.text.from_utf8_lossy(created.body.view_of()).contains("\"session\"")
+
+        // DNS rebinding: Host arbitrario -> 400 (también en estáticos y API).
+        let evil_host = dispatch(dist, req_custom("GET", "/api/health", "", "evil.example", ""))
+        assert evil_host.status == 400u16 && std.text.from_utf8_lossy(evil_host.body.view_of()).contains("Host")
+        let evil_static = dispatch(dist, req_custom("GET", "/", "", "evil.example:8090", ""))
+        assert evil_static.status == 400u16
+        // CSRF: POST de API sin application/json -> 415; con JSON+charset -> pasa.
+        let plain = dispatch(dist, req_custom("POST", "/api/session/start", "{\"note\":\"\"}", "127.0.0.1:8090", "text/plain; charset=UTF-8"))
+        assert plain.status == 415u16 && std.text.from_utf8_lossy(plain.body.view_of()).contains("application/json")
+        let missing_ct = dispatch(dist, req_custom("POST", "/api/session/start", "{\"note\":\"\"}", "127.0.0.1:8090", ""))
+        assert missing_ct.status == 415u16
+        let ok_ct = dispatch(dist, req_custom("POST", "/api/reminders/delete", "{\"id\":999999}", "127.0.0.1:8090", "application/json; charset=utf-8"))
+        assert ok_ct.status == 200u16
     }
 }

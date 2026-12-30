@@ -9,6 +9,8 @@ pub struct RequestHead {
     pub method: str
     pub target: str
     pub content_length: u64
+    pub host: str
+    pub content_type: str
 }
 
 @derive(Eq, Show)
@@ -28,6 +30,7 @@ pub fn status_text(code: u16) -> str {
         404u16 => "Not Found"
         405u16 => "Method Not Allowed"
         413u16 => "Payload Too Large"
+        415u16 => "Unsupported Media Type"
         429u16 => "Too Many Requests"
         500u16 => "Internal Server Error"
         502u16 => "Bad Gateway"
@@ -82,6 +85,8 @@ pub fn parse_request_head(text: str) -> Option<RequestHead> {
     let method = parts[0].trim().clone()
     let target = parts[1].trim().clone()
     let content_length: u64 = 0
+    let host = ""
+    let content_type = ""
     for i in 1..lines.len() {
         let line = lines[i]
         let .Ok(colon) = (try line.find(":")) else { continue }
@@ -89,9 +94,113 @@ pub fn parse_request_head(text: str) -> Option<RequestHead> {
         if name == "content-length" {
             let value = line[colon + 1u64..].trim()
             content_length = std.num.parse_u64(value) ?? 0u64
+        } else if name == "host" {
+            host = line[colon + 1u64..].trim().clone()
+        } else if name == "content-type" {
+            content_type = line[colon + 1u64..].trim().clone()
         }
     }
-    .Some(RequestHead { method, target, content_length })
+    .Some(RequestHead { method, target, content_length, host, content_type })
+}
+
+priv fn is_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' {
+            return false
+        }
+    }
+    true
+}
+
+/// IPv4 literal (solo dígitos y puntos, 4 octetos 0..=255).
+priv fn is_ipv4_literal(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4u64 {
+        return false
+    }
+    for p in parts {
+        if p.is_empty() || p.len() > 3u64 || !is_digits(p) {
+            return false
+        }
+        let n = std.num.parse_u64(p) ?? 999u64
+        if n > 255u64 {
+            return false
+        }
+    }
+    true
+}
+
+/// Hosts permitidos: localhost, IP literal (LAN/Tailscale) y dominios `*.ts.net`
+/// (Tailscale Serve). Rechaza dominios arbitrarios para bloquear DNS rebinding.
+pub fn host_allowed(host: str) -> bool {
+    let h = std.text.ascii_lower_str(host.trim())
+    if h.is_empty() {
+        return false
+    }
+    if h.starts_with("[") {
+        let .Ok(end) = (try h.find("]")) else { return false }
+        if end <= 1u64 {
+            return false
+        }
+        let rest = h[end + 1u64..]
+        if !rest.is_empty() {
+            if !rest.starts_with(":") || !is_digits(rest[1u64..]) {
+                return false
+            }
+        }
+        for i in 1..end {
+            let c = h.byte(i)
+            let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == ':' || c == '.'
+            if !ok {
+                return false
+            }
+        }
+        return true
+    }
+    let hostname = h.clone()
+    let colon_at = 0u64
+    for i in 0..h.len() {
+        if h.byte(i) == ':' {
+            if colon_at != 0u64 {
+                return false
+            }
+            hostname = h[0..i].clone()
+            colon_at = i
+        }
+    }
+    if colon_at != 0u64 {
+        let port_s = h[colon_at + 1u64..]
+        if port_s.is_empty() || !is_digits(port_s) {
+            return false
+        }
+    }
+    if hostname.is_empty() {
+        return false
+    }
+    if hostname == "localhost" || is_ipv4_literal(hostname) {
+        return true
+    }
+    if hostname.ends_with(".ts.net") && hostname.len() >= 8u64 {
+        for i in 0..hostname.len() {
+            let c = hostname.byte(i)
+            let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'
+            if !ok {
+                return false
+            }
+        }
+        return true
+    }
+    false
+}
+
+/// Content-Type JSON (admite parámetros tipo `; charset=utf-8`).
+pub fn is_json_content_type(ct: str) -> bool {
+    let c = std.text.ascii_lower_str(ct.trim())
+    c == "application/json" || c.starts_with("application/json;")
 }
 
 pub fn mime_for(name: str) -> str {
@@ -163,27 +272,33 @@ pub fn static_file(dist_dir: str, path: str) -> HttpResponse needs { std.sys.Fs 
     HttpResponse { status: 200u16, content_type: mime_for(rel), cache_control: cache, body: bytes }
 }
 
-/// Petición HTTP ya leída del socket (método, destino `/ruta?consulta`, cuerpo).
+/// Petición HTTP ya leída del socket (método, destino `/ruta?consulta`, cuerpo y cabeceras de seguridad).
 @derive(Eq, Show)
 pub struct HttpReq {
     pub method: str
     pub target: str
     pub body: str
+    pub host: str
+    pub content_type: str
 }
 
 /// Enruta una petición: `/api/*` va al backend JSON; el resto es estático.
 pub fn dispatch(dist_dir: str, req: HttpReq) -> HttpResponse needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    let (path, _query) = split_target(req.target)
-    if path == "/api/ask" || path == "/api/rag/status" {
-        if req.method != "GET" && req.method != "POST" {
-            return json_response(405u16, error_json("método no permitido"))
-        }
-        let reply = rag_api_route(req.method, path, req.body)
-        return json_response(reply.status, reply.json)
+    if !host_allowed(req.host) {
+        return json_response(400u16, error_json("Host no permitido"))
     }
+    let (path, _query) = split_target(req.target)
     if path.starts_with("/api/") {
         if req.method != "GET" && req.method != "POST" {
             return json_response(405u16, error_json("método no permitido"))
+        }
+        // Los POST exigen application/json: evita CSRF por formularios o fetch no-cors.
+        if req.method == "POST" && !is_json_content_type(req.content_type) {
+            return json_response(415u16, error_json("Content-Type debe ser application/json"))
+        }
+        if path == "/api/ask" || path == "/api/rag/status" {
+            let reply = rag_api_route(req.method, path, req.body)
+            return json_response(reply.status, reply.json)
         }
         let reply = api_route(req.method, path, req.body)
         return json_response(reply.status, reply.json)
@@ -273,6 +388,8 @@ struct Conn {
     header_end: i64
     method: str
     target: str
+    host: str
+    content_type: str
     total: u64
     done: bool
 }
@@ -358,6 +475,8 @@ priv fn accept_pending(listener: std.os.Fd, mut conns: Vec<Conn>, now_ns: u64) n
                     header_end: -1i64,
                     method: "",
                     target: "",
+                    host: "",
+                    content_type: "",
                     total: 0u64,
                     done: false,
                 })
@@ -444,6 +563,8 @@ pub fn serve(dist_dir: str, host: str, port: u16, push_subject: str) needs { std
                             conns[i].header_end = he
                             conns[i].method = head.method
                             conns[i].target = head.target
+                            conns[i].host = head.host
+                            conns[i].content_type = head.content_type
                             conns[i].total = hlen + 4u64 + head.content_length
                             worked = true
                         }
@@ -480,7 +601,9 @@ pub fn serve(dist_dir: str, host: str, port: u16, push_subject: str) needs { std
                     }
                     let method = conns[i].method.clone()
                     let target = conns[i].target.clone()
-                    let resp = dispatch(dist_dir, HttpReq { method: method.clone(), target, body })
+                    let req_host = conns[i].host.clone()
+                    let content_type = conns[i].content_type.clone()
+                    let resp = dispatch(dist_dir, HttpReq { method: method.clone(), target, body, host: req_host, content_type })
                     let include_body = method != "HEAD"
                     let bytes = render_response(resp, include_body)
                     let _ok = conn_send_all(conns[i].raw, bytes.view_of())
