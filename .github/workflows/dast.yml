@@ -49,7 +49,7 @@ jobs:
           chmod 777 zap-report
           docker run --rm --network host \
             -v "$PWD/zap-report:/zap/wrk:rw" \
-            ghcr.io/zaproxy/zaproxy:stable \
+            ghcr.io/zaproxy/zaproxy:stable@sha256:fe2488fefce791fb4cb8588a19b0a3b055f50c66fb6fb729e0f91e3a2c9d88d8 \
             zap-baseline.py -t http://127.0.0.1:8090 -r zap-report.html -J zap-report.json -I -m 2
           # ZAP devuelve 0 con avisos (-I); exige que los informes se hayan escrito de verdad.
           test -s zap-report/zap-report.html
