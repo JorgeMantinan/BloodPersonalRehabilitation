@@ -16,6 +16,9 @@ target/
 # Node (web framework experimental de Blood)
 node_modules/
 
+# Documentos personales de salud (ejercicios, informes) — NUNCA al repo
+data/
+
 # Entornos
 .env
 .env.*
