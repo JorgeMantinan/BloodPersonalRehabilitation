@@ -8,15 +8,15 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 - **Fase 2** — web framework (islands → WASM) + PWA + servidor HTTP en LAN: ✅
 - **Fase 3** — avisos: alertas dentro de la app + Web Push VAPID en el backend + HTTPS con Tailscale Serve: ✅
 - **Fase 4** — RAG con créditos AWS: S3 + Bedrock Knowledge Base sobre S3 Vectors + Amazon Nova Micro, con SigV4 implementado en Blood: ✅
-- **Fase 5** — caza de bugs en `anomalyco/blood` (paralelo, pendiente)
+- **Fase 5** — caza de bugs en `anomalyco/blood` (paralelo, en curso): tracker en la app (pestaña **Bugs**); primer barrido con 2 hallazgos ya reportados upstream (#4298 y #11952)
 - **Fase 6** — despliegue estático en Amplify (pendiente)
 
 ## Estructura
 
 | Carpeta | Qué es |
 |---|---|
-| `rehab/` | Paquete Blood del backend: dominio (`model.blood`), esquema SQL (`schema.blood`), persistencia (`store.blood`), casos de uso (`service.blood`), API JSON (`api.blood`), Web Push/VAPID (`push.blood`), AWS SigV4 (`sigv4.blood`), RAG Bedrock (`rag.blood`), servidor HTTP sobre `std.sys.Net` (`http.blood`, `main.blood`). |
-| `webapp/` | SPA/isla en Blood puro que compila a `wasm32-unknown-unknown` sin imports con [blood-web](https://github.com/anomalyco/blood-web) (fijado por `rev` en `package.lock`). Pantallas: Hoy, Ejercicios, Registrar, Progreso y Avisos. |
+| `rehab/` | Paquete Blood del backend: dominio (`model.blood`), esquema SQL (`schema.blood`), persistencia (`store.blood`), casos de uso (`service.blood`), API JSON (`api.blood`), tracker de bugs (`bugs.blood`), Web Push/VAPID (`push.blood`), AWS SigV4 (`sigv4.blood`), RAG Bedrock (`rag.blood`), servidor HTTP sobre `std.sys.Net` (`http.blood`, `main.blood`). |
+| `webapp/` | SPA/isla en Blood puro que compila a `wasm32-unknown-unknown` sin imports con [blood-web](https://github.com/anomalyco/blood-web) (fijado por `rev` en `package.lock`). Pantallas: Hoy, Ejercicios, Registrar, Progreso, Avisos, Preguntar y Bugs. |
 | `site/` | Constructor del sitio estático + PWA (`web_build.Site`): `dist/` con `index.html`, CSS, WASM, runtime JS, manifest, service worker, `pwa.js` e iconos. |
 | `data/` | **Ignorado por git.** Documentos personales (`guia_actualizada_C6_hombro_mano_programador.pdf`, `propuestas_de_chatgpt.txt`, texto extraído en `data/txt/`), semilla `data/catalogo_inicial.json` y base SQLite `data/rehab.db`. Nunca se sube al repo. |
 | `scripts/build-web.ps1` | Compila todo (check + lint + test + WASM + sitio + servidor); para `rehab-server` antes si estaba corriendo. |
@@ -101,6 +101,14 @@ Infraestructura creada en AWS (cuenta `499043705944`, región `eu-north-1`, perf
 - **Arranque:** la KB queda guardada en `settings` (`rag_kb_id`); al arrancar con `--rag-kb 63FNBAFUPI` (y opcionalmente `--rag-region`, `--rag-model`, `--aws-profile`) se persiste y ya no hace falta el flag. Si se borra `data/rehab.db`, volver a pasar `--rag-kb 63FNBAFUPI`.
 - **Actualizar documentos:** subir el PDF a `s3://rehab-rag-499043705944-eun1/guias/` y lanzar `aws bedrock-agent start-ingestion-job --knowledge-base-id 63FNBAFUPI --data-source-id RTWLKEKNA2 --profile manti --region eu-north-1`.
 
+## Caza de bugs en Blood (Fase 5)
+
+- **Tracker en la app:** migración SQL v3 (`bugs`), lógica en `rehab/bugs.blood`, endpoints `GET/POST /api/bugs` y `POST /api/bugs/{status,issue,delete}`, y pestaña **Bugs** en la SPA (alta con título, área, estado, versión, pasos, esperado, obtenido, enlace al issue y nota; lista con estado editable, enlace y borrado).
+- **Formato de candidato:** `blood --version` + pasos mínimos + esperado/obtenido; antes de abrir issue se busca si ya existe con `gh issue list --repo anomalyco/blood --state all --search "<clave>"` (los duplicados se guardan con estado `duplicado` para no repetirlos).
+- **Primer barrido (Fase 4/5):** dos hallazgos reales ya estaban reportados upstream y se sembraron en la BD como `duplicado`: `blood build` en Windows con el `.exe` en marcha falla con `native link failed` y un `errno 13` a secas (**#4298**); un `test` cuyo título coincide con una función del mismo namespace da `duplicate_definition` (**#11952**).
+- **Siguiente paso:** seguir cazando con mínimo reproducible; meta ~1 issue nuevo cada 2 semanas en `anomalyco/blood`. Los bugs de `blood-web` que no estén ya en `anomalyco/blood-web` se reportan allí.
+- **Extra de la Fase 5:** `main.blood` crea el directorio de la BD con `std.path.parent_in(host_flavor, ...)` (rutas Windows con `\` o BD sin carpeta, p. ej. `--db "data\rehab.db"`).
+
 ## API JSON (las mutaciones devuelven el resumen actualizado)
 
 | Método y ruta | Cuerpo | Efecto |
@@ -120,18 +128,24 @@ Infraestructura creada en AWS (cuenta `499043705944`, región `eu-north-1`, perf
 | `POST /api/push/test` | — | Encola un push de prueba a todas las suscripciones |
 | `GET /api/rag/status` | — | `{configured, knowledge_base_id, aws_region, model_arn}` |
 | `POST /api/ask` | `{question}` | Respuesta RAG con citas: `{answer, citations:[{source, excerpt}]}` (400/502/503 con `{error}`) |
+| `GET /api/bugs` | — | Lista del tracker: `{bugs:[{id, title, area, status, version, steps, expected, actual, issue_url, note, created_at}]}` |
+| `POST /api/bugs` | `{title, area?, status?, version?, steps?, expected?, actual?, issue_url?, note?}` | Crea un candidato y devuelve la lista; 400 con `{error}` si falla la validación |
+| `POST /api/bugs/status` | `{id, status}` | Cambia el estado (`idea`, `reproducido`, `enviado`, `aceptado`, `duplicado`, `descartado`) |
+| `POST /api/bugs/issue` | `{id, issue_url}` | Fija el enlace al issue (https de GitHub); si estaba en `idea`/`reproducido` pasa a `enviado` |
+| `POST /api/bugs/delete` | `{id}` | Borra un candidato |
 
 ## Tests y calidad
 
 ```powershell
 blood check   # espacio de trabajo completo
 blood lint    # 0 hallazgos
-blood test    # 54 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + SPA)
+blood test    # 58 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + bugs + SPA)
 ```
 
 - Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers, `reminder_fires_at`/`due_reminders` y los endpoints `/api/push/*`.
 - Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, alertas al minuto, render de las 5 pantallas, gráfica SVG).
-- Fase 4: `sigv4_tests.blood` valida la firma contra dos vectores fijos (oráculo Node: GET IAM y POST Bedrock con token de sesión) y `rag_tests.blood` el parseo de respuestas con citas, el cuerpo de la petición y los endpoints. Además, verificado en vivo: `/api/ask` contra Bedrock real (respuesta + citas del PDF en ~3–4 s) y en Chrome headless pulsando la pestaña Preguntar.
+- Fase 4: `sigv4_tests.blood` valida la firma contra dos vectores fijos (oráculo Node: GET IAM y POST Bedrock con token de sesión) y `rag_tests.blood` el parseo de respuestas con citas, el cuerpo de la petición y los endpoints. Además, verificado en vivo: `/api/ask` contra Bedrock real (respuesta + citas del PDF en ~3-4 s) y en Chrome headless pulsando la pestaña Preguntar.
+- Fase 5: `bugs_tests.blood` cubre semilla, validaciones, CRUD y `/api/bugs`; `webapp/app_tests.blood` cubre el flujo completo de la pestaña Bugs. Verificado en Chrome headless (con BD temporal): alta de bug con HTML en el título sin XSS, limpieza del formulario tras guardar, cambio de estado, enlace al issue, borrado y limpieza de los campos de Registrar tras guardar una serie.
 - Verificado además a mano: Chrome headless ejecutando la SPA real con alerta visible al minuto programado; sonda contra un mock HTTP en Node que descifró el push (`"Hola push desde Blood"`) y verificó el JWT; preflight contra `fcm.googleapis.com`; y servidor multiplexado respondiendo en ~5 ms con conexiones ociosas abiertas.
 
 ## Notas
