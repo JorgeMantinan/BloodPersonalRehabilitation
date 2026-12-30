@@ -59,6 +59,22 @@ jobs:
       - name: Build container image
         run: docker build -t rehab-static:ci .
 
+      - name: Smoke test container (non-root + security headers)
+        run: |
+          docker run -d --name rehab-static -p 8080:8080 rehab-static:ci
+          trap 'docker rm -f rehab-static' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/ >/dev/null; then break; fi
+            sleep 0.5
+          done
+          test "$(docker inspect -f '{{.Config.User}}' rehab-static:ci)" = "nginx"
+          curl -fsS http://127.0.0.1:8080/ | grep -q '<html'
+          curl -fsSI http://127.0.0.1:8080/ | tee /tmp/rehab-headers.txt
+          grep -qi '^cache-control: no-cache' /tmp/rehab-headers.txt
+          grep -qi '^x-content-type-options: nosniff' /tmp/rehab-headers.txt
+          grep -qi '^referrer-policy: no-referrer' /tmp/rehab-headers.txt
+          grep -qi '^x-frame-options: DENY' /tmp/rehab-headers.txt
+
       - name: Trivy image scan (HIGH/CRITICAL fixed)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
