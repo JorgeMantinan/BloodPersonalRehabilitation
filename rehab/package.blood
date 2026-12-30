@@ -1,0 +1,5 @@
+Package {
+    name: "rehab"
+    version: "0.1.0"
+    entry: "rehab.main"
+}
