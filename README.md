@@ -1,4 +1,4 @@
-# BloodPersonalRehabilitation
+﻿# BloodPersonalRehabilitation
 
 App personal de rehabilitación (cervical C6, hombro y mano) escrita **100% en Blood**.
 Plan y fases en [`PLAN.md`](PLAN.md).
@@ -6,12 +6,13 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 - **Fase 0** — aterrizaje en Windows (toolchain + Blood 0.0.28): ✅
 - **Fase 1** — núcleo de dominio + SQLite + property-based tests: ✅
 - **Fase 2** — web framework (islands → WASM) + PWA + servidor HTTP en LAN: ✅
+- **Fase 3** — avisos: alertas dentro de la app + Web Push VAPID en el backend: ✅ (push en el móvil requiere HTTPS delante, p. ej. Caddy)
 
 ## Estructura
 
 | Carpeta | Qué es |
 |---|---|
-| `rehab/` | Paquete Blood del backend: dominio (`model.blood`), esquema SQL (`schema.blood`), persistencia (`store.blood`), casos de uso (`service.blood`), API JSON (`api.blood`), servidor HTTP sobre `std.sys.Net` (`http.blood`, `main.blood`). |
+| `rehab/` | Paquete Blood del backend: dominio (`model.blood`), esquema SQL (`schema.blood`), persistencia (`store.blood`), casos de uso (`service.blood`), API JSON (`api.blood`), Web Push/VAPID (`push.blood`), servidor HTTP sobre `std.sys.Net` (`http.blood`, `main.blood`). |
 | `webapp/` | SPA/isla en Blood puro que compila a `wasm32-unknown-unknown` sin imports con [blood-web](https://github.com/anomalyco/blood-web) (fijado por `rev` en `package.lock`). Pantallas: Hoy, Ejercicios, Registrar, Progreso y Avisos. |
 | `site/` | Constructor del sitio estático + PWA (`web_build.Site`): `dist/` con `index.html`, CSS, WASM, runtime JS, manifest, service worker e iconos. |
 | `data/` | **Ignorado por git.** Documentos personales (`guia_actualizada_C6_hombro_mano_programador.pdf`, `propuestas_de_chatgpt.txt`, texto extraído en `data/txt/`), semilla `data/catalogo_inicial.json` y base SQLite `data/rehab.db`. Nunca se sube al repo. |
@@ -45,7 +46,7 @@ Desde la raíz del repo:
 .\rehab\target\rehab-server.exe --port 8090
 ```
 
-Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--help`.
+Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--vapid-subject` (`mailto:rehab@localhost`), `--help`. Si reconstruyes, para antes el servidor (Windows bloquea el `.exe` en marcha).
 
 Al arrancar crea/migra `data/rehab.db` e importa la semilla personal (12 ejercicios + aviso de pausa cada 30 min). Muestra las URLs:
 
@@ -67,6 +68,10 @@ Al arrancar crea/migra `data/rehab.db` e importa la semilla personal (12 ejercic
 | `POST /api/reminders` | `{title, kind, exercise_slug, daily_at_minute, every_minutes, window_from, window_to}` | Crea un aviso |
 | `POST /api/reminders/toggle` | `{id, enabled}` | Activa/desactiva |
 | `POST /api/reminders/delete` | `{id}` | Borra |
+| `GET /api/push/config` | — | Clave pública VAPID, contacto y nº de suscripciones |
+| `POST /api/push/subscribe` | `{endpoint, p256dh, auth}` | Guarda la suscripción Web Push del navegador (endpoint `https://`) |
+| `POST /api/push/unsubscribe` | `{endpoint}` | Borra la suscripción |
+| `POST /api/push/test` | — | Encola un push de prueba a todas las suscripciones |
 
 ## Tests y calidad
 
@@ -76,7 +81,7 @@ blood lint    # 0 hallazgos
 blood test    # 37 tests (dominio + property-based + API + HTTP + SPA)
 ```
 
-- Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos.
+- Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers y los endpoints `/api/push/*`.
 - Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, render de las 5 pantallas, gráfica SVG).
 
 ## Notas
