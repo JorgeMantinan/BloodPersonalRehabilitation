@@ -1031,6 +1031,20 @@ pub fn api_url(path: str) -> str {
     api_url_with(API_BASE, path)
 }
 
+/// Mensaje de error de red; con API externa (build de Amplify) recuerda Tailscale
+/// y el permiso de acceso a red local de Chrome.
+pub fn offline_message_with(base: str, why: str) -> str {
+    if base.is_empty() {
+        "Sin conexión con el servidor: ${why}"
+    } else {
+        "Sin conexión con la API (${base}): ${why}. Si abres la web desde Amplify, activa Tailscale y permite el acceso a la red local del sitio en Chrome."
+    }
+}
+
+pub fn offline_message(why: str) -> str {
+    offline_message_with(API_BASE, why)
+}
+
 priv fn get_json(mut cmds: web.Cmds<Msg>, req_id: u32, path: str) {
     cmds.fetch_get(req_id, api_url(path))
 }
@@ -1347,7 +1361,7 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
             let bug_create = s.pending is .BugCreate
             s.pending = .None
             s.pending_flash = ""
-            let message = "Sin conexión con el servidor: ${why}"
+            let message = offline_message(why)
             if was_ask {
                 s.ask_error = message
                 s.ask_loaded = false

@@ -506,3 +506,11 @@ test "ui: URL de API con base configurable (Amplify/Tailscale)" {
     assert api_url_with("https://desktop.example.ts.net/", "/api/health") == "https://desktop.example.ts.net/api/health"
     assert api_url("/api/overview") == "/api/overview"
 }
+
+test "ui: mensaje de red según haya API externa (Amplify)" {
+    assert offline_message_with("", "timeout") == "Sin conexión con el servidor: timeout"
+    assert offline_message("timeout") == "Sin conexión con el servidor: timeout"
+    let m = offline_message_with("https://desktop.example.ts.net", "Failed to fetch")
+    assert m.contains("desktop.example.ts.net") && m.contains("Tailscale") && m.contains("red local")
+    assert m.contains("Failed to fetch")
+}

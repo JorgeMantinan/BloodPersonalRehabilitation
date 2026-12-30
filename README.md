@@ -176,7 +176,7 @@ aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplif
 ```powershell
 blood check   # espacio de trabajo completo
 blood lint    # 0 hallazgos
-blood test    # 61 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + bugs + SPA)
+blood test    # 62 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + bugs + SPA)
 ```
 
 - Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers, `reminder_fires_at`/`due_reminders` y los endpoints `/api/push/*`.
@@ -184,7 +184,7 @@ blood test    # 61 tests (dominio + property + API + HTTP + push/VAPID + SigV4/R
 - Fase 4: `sigv4_tests.blood` valida la firma contra dos vectores fijos (oráculo Node: GET IAM y POST Bedrock con token de sesión) y `rag_tests.blood` el parseo de respuestas con citas, el cuerpo de la petición y los endpoints. Además, verificado en vivo: `/api/ask` contra Bedrock real (respuesta + citas del PDF en ~3-4 s) y en Chrome headless pulsando la pestaña Preguntar.
 - Fase 5: `bugs_tests.blood` cubre semilla, validaciones, CRUD y `/api/bugs`; `webapp/app_tests.blood` cubre el flujo completo de la pestaña Bugs. Verificado en Chrome headless (con BD temporal): alta de bug con HTML en el título sin XSS, limpieza del formulario tras guardar, cambio de estado, enlace al issue, borrado y limpieza de los campos de Registrar tras guardar una serie.
 - Seguridad HTTP: `http_tests.blood` cubre `host_allowed` (DNS rebinding), `is_json_content_type`, `clean_cors_origin` y el rechazo 400/415 en `dispatch`; `webapp/app_tests.blood` prueba `api_url_with` con base vacía/con barra/sin barra. Verificado en vivo contra Tailscale (`Host *.ts.net` → 200), `Host: evil.example` → 400, POST `text/plain`/form → 415, preflight CORS con `--cors-origin` → 204 + `Access-Control-Allow-Origin`, y la SPA completa en Chrome headless.
-- Fase 6 (desplegado en Amplify Gen 3): `aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplify --app rehabmanti` → **https://rehabmanti.amplify.app/** (deployment actual `bgvcqid9bn`, `SUCCEEDED`); WASM `application/wasm` 200 y CORS/preflight correctos para ese origen. Verificado en Chrome headless con el permiso de red local: la SPA de Amplify carga el resumen y responde una pregunta RAG con citas llamando a la API en Tailscale; `blood test` 61/61.
+- Fase 6 (desplegado en Amplify Gen 3): `aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplify --app rehabmanti` → **https://rehabmanti.amplify.app/** (deployment actual `ddt5tj74kt`, `SUCCEEDED`); WASM `application/wasm` 200 y CORS/preflight correctos para ese origen. Verificado en Chrome headless con el permiso de red local: la SPA de Amplify carga el resumen y responde una pregunta RAG con citas llamando a la API en Tailscale; `blood test` 62/62.
 - Verificado además a mano: Chrome headless ejecutando la SPA real con alerta visible al minuto programado; sonda contra un mock HTTP en Node que descifró el push (`"Hola push desde Blood"`) y verificó el JWT; preflight contra `fcm.googleapis.com`; y servidor multiplexado respondiendo en ~5 ms con conexiones ociosas abiertas.
 
 ## Notas
