@@ -6,7 +6,10 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 - **Fase 0** — aterrizaje en Windows (toolchain + Blood 0.0.28): ✅
 - **Fase 1** — núcleo de dominio + SQLite + property-based tests: ✅
 - **Fase 2** — web framework (islands → WASM) + PWA + servidor HTTP en LAN: ✅
-- **Fase 3** — avisos: alertas dentro de la app + Web Push VAPID en el backend: ✅ (push en el móvil requiere HTTPS delante, p. ej. Caddy)
+- **Fase 3** — avisos: alertas dentro de la app + Web Push VAPID en el backend + HTTPS con Tailscale Serve: ✅
+- **Fase 4** — RAG con Bedrock (pendiente)
+- **Fase 5** — caza de bugs en `anomalyco/blood` (paralelo, pendiente)
+- **Fase 6** — despliegue estático en Amplify (pendiente)
 
 ## Estructura
 
@@ -14,9 +17,9 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 |---|---|
 | `rehab/` | Paquete Blood del backend: dominio (`model.blood`), esquema SQL (`schema.blood`), persistencia (`store.blood`), casos de uso (`service.blood`), API JSON (`api.blood`), Web Push/VAPID (`push.blood`), servidor HTTP sobre `std.sys.Net` (`http.blood`, `main.blood`). |
 | `webapp/` | SPA/isla en Blood puro que compila a `wasm32-unknown-unknown` sin imports con [blood-web](https://github.com/anomalyco/blood-web) (fijado por `rev` en `package.lock`). Pantallas: Hoy, Ejercicios, Registrar, Progreso y Avisos. |
-| `site/` | Constructor del sitio estático + PWA (`web_build.Site`): `dist/` con `index.html`, CSS, WASM, runtime JS, manifest, service worker e iconos. |
+| `site/` | Constructor del sitio estático + PWA (`web_build.Site`): `dist/` con `index.html`, CSS, WASM, runtime JS, manifest, service worker, `pwa.js` e iconos. |
 | `data/` | **Ignorado por git.** Documentos personales (`guia_actualizada_C6_hombro_mano_programador.pdf`, `propuestas_de_chatgpt.txt`, texto extraído en `data/txt/`), semilla `data/catalogo_inicial.json` y base SQLite `data/rehab.db`. Nunca se sube al repo. |
-| `scripts/build-web.ps1` | Compila todo (check + lint + test + WASM + sitio + servidor). |
+| `scripts/build-web.ps1` | Compila todo (check + lint + test + WASM + sitio + servidor); para `rehab-server` antes si estaba corriendo. |
 
 ## Compilar
 
@@ -38,6 +41,8 @@ blood build rehab_site.main -o site\target\rehab-site
 blood build rehab.main -o rehab\target\rehab-server
 ```
 
+Para reconstruir, `rehab-server` no puede estar en marcha (Windows bloquea el `.exe`); el script lo para automáticamente y luego hay que volver a arrancarlo.
+
 ## Arrancar el servidor
 
 Desde la raíz del repo:
@@ -46,21 +51,44 @@ Desde la raíz del repo:
 .\rehab\target\rehab-server.exe --port 8090
 ```
 
-Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--vapid-subject` (`mailto:rehab@localhost`), `--help`. Si reconstruyes, para antes el servidor (Windows bloquea el `.exe` en marcha; `scripts\build-web.ps1` lo para solo si estaba corriendo).
+Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--vapid-subject` (`mailto:rehab@localhost`), `--help`.
 
-Al arrancar crea/migra `data/rehab.db` e importa la semilla personal (12 ejercicios + aviso de pausa cada 30 min). Muestra las URLs:
+Al arrancar crea/migra `data/rehab.db`, importa la semilla personal si existe (12 ejercicios + aviso de pausa cada 30 min) y muestra las URLs.
 
-- `http://127.0.0.1:8090/` en el PC.
-- `http://<IP-LAN>:8090/` en el móvil (misma WiFi). En Chrome del móvil: menú → **Añadir a pantalla de inicio**.
+- El servidor HTTP **multiplexa conexiones** en un hilo con sockets no bloqueantes: los *preconnect* ociosos del navegador o las peticiones a medias no bloquean a las demás; cada conexión caduca a los 15 s si no completa su petición.
+- Acceso en el PC: `http://127.0.0.1:8090/`.
+- Acceso en el móvil por **LAN** (misma WiFi): `http://<IP-LAN>:8090/` (p. ej. `http://192.168.0.14:8090/`). La IP buena es la de la interfaz Wi-Fi; ignora 172.x / 100.x / VMware.
+- Acceso en el móvil por **HTTPS (Tailscale Serve)**: `https://desktop-lmacuop.tail5d62b5.ts.net/` (ver más abajo).
 
-> **PWA y HTTPS:** el service worker solo se registra en contextos seguros (`https://` o `http://localhost`). En `http://<IP-LAN>` la app funciona igual (online) y se puede añadir a pantalla de inicio, pero el modo offline/instalación completa de PWA queda para cuando se ponga TLS delante (Caddy/nginx, Fase 3).
+## HTTPS con Tailscale Serve y PWA
 
-## API JSON (todo devuelve el resumen actualizado)
+Tailscale está instalado en el PC (`desktop-lmacuop`, `100.111.81.8`) y `tailscale serve` publica el backend con certificado válido **solo dentro de la tailnet**:
+
+```powershell
+tailscale serve status                              # ver configuración
+tailscale serve --bg http://127.0.0.1:8090          # (ya configurado) publicar en https://desktop-lmacuop.tail5d62b5.ts.net
+tailscale serve --https=443 off                     # retirar
+```
+
+- La primera petición HTTPS tras arrancar puede tardar ~10 s mientras se obtiene el certificado; luego responde en milisegundos. El backend sigue escuchando en `http://127.0.0.1:8090`; Serve hace de proxy TLS.
+- **En el móvil:** instala la app **Tailscale** (Play Store en Android / App Store en iPhone), inicia sesión con la **misma cuenta** (GitHub `jorgemantinan.github`) y activa la VPN. Después abre `https://desktop-lmacuop.tail5d62b5.ts.net/` en Chrome.
+- Con HTTPS el navegador sí registra el **service worker** y permite **instalar la PWA** (Chrome → menú ⋮ → *Instalar app* / *Añadir a pantalla de inicio*), caché offline de la shell y **Web Push**.
+- En `http://<IP-LAN>` (sin HTTPS) la app funciona online y se puede añadir a pantalla de inicio, pero no hay service worker ni push; los avisos solo saltan con la app abierta.
+- Alternativa sin Tailscale: Caddy/nginx con un certificado de confianza en el móvil.
+
+## Avisos (Fase 3)
+
+- **Dentro de la app (PWA abierta):** el resumen incluye `local_minute`; la SPA programa un tick al cambio de minuto y, si un aviso dispara (diario o cada N minutos en su franja), muestra una alerta naranja arriba (`⏰ Título · Toca a las HH:MM`) con botón **Hecho**. `site/public/pwa.js` la convierte además en notificación del sistema (si se ha pulsado *Activar notificaciones del navegador* en Avisos), vibra y pita. Una alerta por aviso y día (clave `día:id:minuto`).
+- **Push con la app cerrada (Web Push):** `rehab/push.blood` implementa VAPID (JWT ES256 con P-256 de `pkg/tls`), cifrado `aes128gcm` (RFC 8291: ECDH P-256 + HKDF-SHA256 + AES-128-GCM de `std.crypto`) y el envío HTTPS con `curl` del sistema. El planificador del servidor revisa cada 5 s los avisos que disparan y manda un push por suscripción (borra las caducadas 404/410; deduplica por `id:minuto` en `settings`). Claves VAPID y suscripciones viven en SQLite (`settings`, `push_subscriptions`, migración v2). `sw.js` tiene handlers `push` y `notificationclick`.
+- **Activar push en el móvil (con la URL HTTPS):** Avisos → *Activar notificaciones del navegador* → *Activar push en este dispositivo* (acepta el permiso) → *Enviar push de prueba*. El servidor guarda la suscripción y enviará los avisos al minuto que toque aunque la app esté cerrada.
+- **Cripto:** P-256/ECDSA de `pkg/tls` y `std.crypto` son Blood puro **sin auditar** (uso personal local). El TLS saliente lo hace `curl`; el TLS entrante lo pone Tailscale Serve (o Caddy/nginx).
+
+## API JSON (las mutaciones devuelven el resumen actualizado)
 
 | Método y ruta | Cuerpo | Efecto |
 |---|---|---|
 | `GET /api/health` | — | `{"ok":true}` |
-| `GET /api/overview` | — | `OverviewDto`: hoy, sesión, catálogo, registros de hoy, síntomas, avisos, próximos y progreso de 14 días |
+| `GET /api/overview` | — | `OverviewDto`: hoy, `local_minute`, sesión, catálogo, registros de hoy, síntomas, avisos, próximos y progreso de 14 días |
 | `POST /api/session/start` | `{note}` | Abre (idempotente) la sesión de hoy |
 | `POST /api/records` | `{session_id, exercise_slug, set_number, reps, hold_seconds, mobility_deg, pain_before, pain_after, note}` | Registra una serie |
 | `POST /api/session/finish` | `{session_id}` | Cierra la sesión de hoy |
@@ -78,14 +106,15 @@ Al arrancar crea/migra `data/rehab.db` e importa la semilla personal (12 ejercic
 ```powershell
 blood check   # espacio de trabajo completo
 blood lint    # 0 hallazgos
-blood test    # 37 tests (dominio + property-based + API + HTTP + SPA)
+blood test    # 46 tests (dominio + property + API + HTTP + push/VAPID + SPA)
 ```
 
-- Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers y los endpoints `/api/push/*`.
-- Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, render de las 5 pantallas, gráfica SVG).
+- Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers, `reminder_fires_at`/`due_reminders` y los endpoints `/api/push/*`.
+- Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, alertas al minuto, render de las 5 pantallas, gráfica SVG).
+- Verificado además a mano: Chrome headless ejecutando la SPA real con alerta visible al minuto programado; sonda contra un mock HTTP en Node que descifró el push (`"Hola push desde Blood"`) y verificó el JWT; preflight contra `fcm.googleapis.com`; y servidor multiplexado respondiendo en ~5 ms con conexiones ociosas abiertas.
 
 ## Notas
 
-- Blood y blood-web son **pre-alpha**; versiones fijadas: Blood `0.0.28`, blood-web `3f1b2592` (`package.lock`), `sql`/`sql.sqlite` de `v0.0.28`.
+- Blood y blood-web son **pre-alpha**; versiones fijadas: Blood `0.0.28`, blood-web `3f1b2592` (`package.lock`), `sql`/`sql.sqlite`/`tls` de `v0.0.28`.
 - `site/vendor/blood-dom.min.js` es el runtime de blood-web (MIT, ver `site/vendor/blood-web.LICENSE.txt`).
 - Esta app es una herramienta de registro personal: no sustituye valoración profesional.
