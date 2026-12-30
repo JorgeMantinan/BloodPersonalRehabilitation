@@ -272,7 +272,7 @@ test "ui: draw renderiza las cinco pantallas sin romperse" {
     let html2 = v2.render_html(.Static)
     assert html2.contains("Empezar sesión de hoy") && html2.contains("Próximos avisos") && html2.contains("9:00")
 
-    let tabs: Vec<Tab> = [.Exercises, .Record, .Progress, .Reminders]
+    let tabs: Vec<Tab> = [.Exercises, .Record, .Progress, .Reminders, .Ask]
     for t in tabs {
         let st = State { tab: t, ..load_state(OVERVIEW_WITH_SESSION).clone() }
         let tv = web.View.new<Msg>()
@@ -400,4 +400,38 @@ test "ui: el estado sin conexión muestra error y reintento" {
     draw(s, mut v)
     let html = v.render_html(.Static)
     assert html.contains("Reintentar") && html.contains("Rehab")
+}
+test "ui: flujo de pregunta RAG (Preguntar) con petición simulada" {
+    let s = load_state(OVERVIEW_WITH_SESSION)
+    let cmds = web.Cmds.new<Msg>()
+    let _ = on(mut s, .Go(.Ask), web.Event.empty(), mut cmds)
+    assert s.tab == .Ask
+    // Pregunta vacía: error local, sin petición.
+    let _ = on(mut s, .SubmitAsk, web.Event.empty(), mut cmds)
+    assert !s.busy && s.ask_error.contains("pregunta") && cmds.host.len() == 0u64
+    let _ = on(mut s, .AskQuestion, web.Event.text(web.EVENT_INPUT, "¿Qué actividades puedo hacer?"), mut cmds)
+    assert s.ask_question == "¿Qué actividades puedo hacer?"
+    let _ = on(mut s, .SubmitAsk, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .Ask && cmds.host.len() == 1u64 && s.ask_error == ""
+    // Mientras piensa, otro envío se ignora.
+    let _ = on(mut s, .SubmitAsk, web.Event.empty(), mut cmds)
+    assert s.req_seq == 1u32 && cmds.host.len() == 1u64
+    let reply_json = "{\"answer\":\"Puedes caminar y hacer respiración tranquila.\",\"citations\":[{\"source\":\"guia.pdf\",\"excerpt\":\"Actividad provisional: caminar\"},{\"source\":\"propuestas.txt\",\"excerpt\":\"Crunch: probar\"}]}"
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: reply_json }), mut cmds)
+    assert !s.busy && s.pending == .None && s.ask_loaded && s.ask_answer == "Puedes caminar y hacer respiración tranquila."
+    assert s.ask_citations.len() == 2u64 && s.ask_citations[0].source == "guia.pdf" && s.ask_error == ""
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("Preguntar a tus documentos") && html.contains("Puedes caminar") && html.contains("Citas") && html.contains("guia.pdf") && html.contains("Actividad provisional: caminar")
+
+    // Error del backend (p. ej. 502 de Bedrock): se muestra el mensaje y no se pisa la respuesta anterior.
+    let _ = on(mut s, .SubmitAsk, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .Ask
+    let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 502u32, body: "{\"error\":\"Bedrock respondió 403: AccessDenied\"}" }), mut cmds)
+    assert !s.busy && s.ask_error == "Bedrock respondió 403: AccessDenied" && !s.ask_loaded && s.ask_answer == "Puedes caminar y hacer respiración tranquila."
+    // Fallo de red en una pregunta.
+    let _ = on(mut s, .SubmitAsk, web.Event.empty(), mut cmds)
+    let _ = notify(mut s, web.HostEvent.FetchErr(s.req_id, "timeout"), mut cmds)
+    assert !s.busy && s.pending == .None && s.ask_error.contains("timeout")
 }

@@ -36,6 +36,7 @@ priv fn draw_tabs(s: State, mut v: web.View<Msg>) {
         tab_btn(s.tab, .Record, "Registrar", mut v)
         tab_btn(s.tab, .Progress, "Progreso", mut v)
         tab_btn(s.tab, .Reminders, "Avisos", mut v)
+        tab_btn(s.tab, .Ask, "Preguntar", mut v)
     }
 }
 
@@ -723,6 +724,54 @@ priv fn draw_reminders(s: State, mut v: web.View<Msg>) {
     }
 }
 
+// --- Preguntar (RAG sobre los documentos, Fase 4) ---
+
+priv fn draw_ask(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("section-head")
+        v.h2 { v => v.text("Preguntar a tus documentos") }
+        v.p { v => v.class("muted small"); v.text("Respuestas con citas de tu guía y tus notas, vía Amazon Bedrock (Knowledge Base + Nova). Solo para consultar; no sustituye a tu profesional sanitario.") }
+    }
+    v.section { v =>
+        v.class("card")
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Tu pregunta") }
+            v.textarea { v =>
+                v.class("ask-input")
+                v.attr("rows", "3")
+                v.placeholder("p. ej. ¿Qué actividades provisionales puedo hacer sin provocar síntomas?")
+                v.value_prop(s.ask_question)
+                v.on_input(.AskQuestion)
+            }
+        }
+        if !s.ask_error.is_empty() {
+            v.p { v => v.class("error"); v.text(s.ask_error) }
+        }
+        primary(mut v, if s.busy && s.pending == .Ask { "Pensando…" } else { "Preguntar" }, .SubmitAsk, s.busy)
+    }
+    if s.ask_loaded {
+        v.section { v =>
+            v.class("card")
+            v.h2 { v => v.text("Respuesta") }
+            v.div { v => v.class("answer"); v.text(s.ask_answer) }
+            if !s.ask_citations.is_empty() {
+                v.h3 { v => v.text("Citas") }
+                v.ul { v =>
+                    v.class("rows")
+                    for c in s.ask_citations {
+                        v.li { v =>
+                            v.class("row")
+                            v.span { v => v.class("row__main"); v.text(c.source) }
+                            v.small { v => v.class("row__meta"); v.text(c.excerpt) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn draw(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class("app")
@@ -798,6 +847,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                     .Record => draw_record(s, mut v)
                     .Progress => draw_progress(s, mut v)
                     .Reminders => draw_reminders(s, mut v)
+                    .Ask => draw_ask(s, mut v)
                 }
             }
         }

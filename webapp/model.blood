@@ -173,6 +173,25 @@ pub struct ErrorBody {
     pub error: str
 }
 
+// --- RAG (preguntas sobre los documentos) ---
+
+@derive(std.Json, Eq, Show)
+pub struct AskCitation {
+    pub source: str
+    pub excerpt: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AskAnswerDto {
+    pub answer: str
+    pub citations: Vec<AskCitation>
+}
+
+@derive(std.Json)
+pub struct AskBody {
+    pub question: str
+}
+
 // --- Estado de la interfaz ---
 
 @derive(Copy, Eq, Show)
@@ -182,6 +201,7 @@ pub enum Tab {
     Record
     Progress
     Reminders
+    Ask
 }
 
 @derive(Copy, Eq, Show)
@@ -195,6 +215,7 @@ pub enum Pending {
     ReminderForm
     ReminderToggle
     ReminderDelete
+    Ask
 }
 
 @derive(Copy, Eq, Show)
@@ -234,6 +255,8 @@ pub enum Msg {
     ToggleReminder(i64, bool)
     DeleteReminder(i64)
     DismissAlert(u64)
+    AskQuestion
+    SubmitAsk
 }
 
 /// Aviso que ha tocado y se muestra como alerta dentro de la app.
@@ -300,6 +323,12 @@ pub struct State {
     pub rem_to: str
     pub rem_slug: str
     pub rem_error: str
+    // Preguntas RAG
+    pub ask_question: str
+    pub ask_answer: str
+    pub ask_citations: Vec<AskCitation>
+    pub ask_error: str
+    pub ask_loaded: bool
 }
 
 pub fn initial_state() -> State {
@@ -352,6 +381,11 @@ pub fn initial_state() -> State {
         rem_to: "18:00",
         rem_slug: "",
         rem_error: "",
+        ask_question: "",
+        ask_answer: "",
+        ask_citations: [],
+        ask_error: "",
+        ask_loaded: false,
     }
 }
 
@@ -1017,6 +1051,15 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 cmds.fetch_req(s.req_id, "POST", "/api/reminders/delete", std.json.encode(IdBody { id }))
             }
         }
+        .AskQuestion => s.ask_question = ev.value.clone()
+        .SubmitAsk => {
+            if s.ask_question.trim().is_empty() {
+                s.ask_error = "Escribe una pregunta."
+            } else if begin_request(mut s, mut cmds, .Ask, "") {
+                s.ask_error = ""
+                cmds.fetch_req(s.req_id, "POST", "/api/ask", std.json.encode(AskBody { question: s.ask_question.clone() }))
+            }
+        }
     }
     true
 }
@@ -1025,6 +1068,29 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
     match ev {
         .FetchOk(id, reply) if id == s.req_id => {
             s.busy = false
+            if s.pending is .Ask {
+                s.pending = .None
+                s.pending_flash = ""
+                if reply.status == 200u32 {
+                    let decoded = try { std.json.decode<AskAnswerDto>(reply.body)? }
+                    match decoded {
+                        .Ok(ans) => {
+                            s.ask_answer = ans.answer
+                            s.ask_citations = ans.citations
+                            s.ask_loaded = true
+                            s.ask_error = ""
+                        }
+                        .Err(_) => {
+                            s.ask_error = "Respuesta del servidor ilegible."
+                            s.ask_loaded = false
+                        }
+                    }
+                } else {
+                    s.ask_error = error_message(reply.body, reply.status)
+                    s.ask_loaded = false
+                }
+                return true
+            }
             if reply.status == 200u32 {
                 let decoded = try { std.json.decode<Overview>(reply.body)? }
                 match decoded {
@@ -1054,10 +1120,14 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
         }
         .FetchErr(id, why) if id == s.req_id => {
             s.busy = false
+            let was_ask = s.pending is .Ask
             s.pending = .None
             s.pending_flash = ""
             let message = "Sin conexión con el servidor: ${why}"
-            if !s.loaded {
+            if was_ask {
+                s.ask_error = message
+                s.ask_loaded = false
+            } else if !s.loaded {
                 s.load_error = message
             } else {
                 s.action_error = message
