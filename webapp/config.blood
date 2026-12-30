@@ -1,0 +1,6 @@
+namespace rehab_ui
+
+/// Base de la API para la SPA. Vacío = mismo origen (servidor local/Tailscale).
+/// `scripts/build-amplify.ps1` genera temporalmente este archivo con la URL
+/// pública de Tailscale para el build estático de Amplify (y luego lo restaura).
+pub const API_BASE: str = ""

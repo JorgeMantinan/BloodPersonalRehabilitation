@@ -19,12 +19,14 @@ pub struct HttpResponse {
     pub content_type: str
     pub cache_control: str
     pub body: Vec<u8>
+    pub cors_origin: str = ""
 }
 
 pub fn status_text(code: u16) -> str {
     match code {
         200u16 => "OK"
         201u16 => "Created"
+        204u16 => "No Content"
         400u16 => "Bad Request"
         403u16 => "Forbidden"
         404u16 => "Not Found"
@@ -203,6 +205,31 @@ pub fn is_json_content_type(ct: str) -> bool {
     c == "application/json" || c.starts_with("application/json;")
 }
 
+/// Origen CORS permitido: `https://host[:puerto]` sin barra final ni controles.
+/// Vacío = CORS desactivado (mismo origen solamente).
+pub fn clean_cors_origin(raw: str) -> str {
+    let s = raw.trim()
+    if s.is_empty() || s.contains("\r") || s.contains("\n") {
+        return ""
+    }
+    let trimmed = if s.ends_with("/") {
+        let n = s.len() - 1u64
+        s[0..n].clone()
+    } else {
+        s.clone()
+    }
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return ""
+    }
+    for i in 0..trimmed.len() {
+        let c = trimmed.byte(i)
+        if c <= 32u8 || c == 127u8 {
+            return ""
+        }
+    }
+    trimmed
+}
+
 pub fn mime_for(name: str) -> str {
     if name.ends_with(".html") {
         "text/html; charset=utf-8"
@@ -282,26 +309,49 @@ pub struct HttpReq {
     pub content_type: str
 }
 
+priv fn api_response(status: u16, json: str, cors_origin: str) -> HttpResponse {
+    let resp = json_response(status, json)
+    if !cors_origin.is_empty() {
+        resp.cors_origin = cors_origin.clone()
+    }
+    resp
+}
+
 /// Enruta una petición: `/api/*` va al backend JSON; el resto es estático.
 pub fn dispatch(dist_dir: str, req: HttpReq) -> HttpResponse needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let cors_r = try { get_setting("cors_origin")? }
+    let cors_origin = match cors_r {
+        .Ok(v) => clean_cors_origin(v ?? ""),
+        .Err(_) => "",
+    }
     if !host_allowed(req.host) {
         return json_response(400u16, error_json("Host no permitido"))
     }
     let (path, _query) = split_target(req.target)
     if path.starts_with("/api/") {
+        // Preflight CORS solo si hay un origen explícitamente permitido (p. ej. Amplify).
+        if req.method == "OPTIONS" && !cors_origin.is_empty() {
+            return HttpResponse {
+                status: 204u16,
+                content_type: "text/plain; charset=utf-8",
+                cache_control: "no-store",
+                body: Vec.new<u8>(),
+                cors_origin,
+            }
+        }
         if req.method != "GET" && req.method != "POST" {
-            return json_response(405u16, error_json("método no permitido"))
+            return api_response(405u16, error_json("método no permitido"), cors_origin)
         }
         // Los POST exigen application/json: evita CSRF por formularios o fetch no-cors.
         if req.method == "POST" && !is_json_content_type(req.content_type) {
-            return json_response(415u16, error_json("Content-Type debe ser application/json"))
+            return api_response(415u16, error_json("Content-Type debe ser application/json"), cors_origin)
         }
         if path == "/api/ask" || path == "/api/rag/status" {
             let reply = rag_api_route(req.method, path, req.body)
-            return json_response(reply.status, reply.json)
+            return api_response(reply.status, reply.json, cors_origin)
         }
         let reply = api_route(req.method, path, req.body)
-        return json_response(reply.status, reply.json)
+        return api_response(reply.status, reply.json, cors_origin)
     }
     if req.method != "GET" && req.method != "HEAD" {
         return text_response(405u16, "Método no permitido\n")
@@ -325,7 +375,13 @@ pub fn render_response(resp: HttpResponse, include_body: bool) -> Vec<u8> {
     out.push_u64(resp.body.len())
     out.push_str("\r\nCache-Control: ")
     out.push_str(resp.cache_control)
-    out.push_str("\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n")
+    out.push_str("\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer")
+    if !resp.cors_origin.is_empty() {
+        out.push_str("\r\nAccess-Control-Allow-Origin: ")
+        out.push_str(resp.cors_origin)
+        out.push_str("\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: content-type\r\nAccess-Control-Max-Age: 600\r\nVary: Origin")
+    }
+    out.push_str("\r\nConnection: close\r\n\r\n")
     if include_body && resp.body.len() > 0u64 {
         out.push_bytes(resp.body.view_of())
     }

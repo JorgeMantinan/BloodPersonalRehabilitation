@@ -10,6 +10,8 @@ opencode.log
 bin/
 build/
 dist/
+dist-amplify/
+dist-amplify.zip
 target/
 *.wasm
 

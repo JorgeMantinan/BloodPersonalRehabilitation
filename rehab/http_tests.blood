@@ -62,6 +62,38 @@ test "http: Host permitido y Content-Type JSON" {
     assert !is_json_content_type("text/plain; charset=UTF-8")
     assert !is_json_content_type("application/jsonx")
     assert !is_json_content_type("application/x-www-form-urlencoded")
+
+    assert clean_cors_origin("https://main.abc.amplifyapp.com/") == "https://main.abc.amplifyapp.com"
+    assert clean_cors_origin(" http://localhost:3000 ") == "http://localhost:3000"
+    assert clean_cors_origin("") == ""
+    assert clean_cors_origin("javascript:alert(1)") == ""
+    assert clean_cors_origin("https://x\r\nEvil: 1") == ""
+}
+
+test "http: CORS solo para el origen configurado" {
+    provide { std.sys.Host, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        // Sin configurar: OPTIONS a la API no está permitido y no hay CORS.
+        let pre0 = dispatch("site/dist", req_custom("OPTIONS", "/api/ask", "", "127.0.0.1:8090", ""))
+        assert pre0.status == 405u16 && pre0.cors_origin.is_empty()
+
+        set_setting("cors_origin", "https://main.abc.amplifyapp.com/")?
+        let pre = dispatch("site/dist", req_custom("OPTIONS", "/api/ask", "", "desktop.example.ts.net", ""))
+        assert pre.status == 204u16 && pre.cors_origin == "https://main.abc.amplifyapp.com"
+        let pre_text = std.text.from_utf8_lossy(render_response(pre, true).view_of())
+        assert pre_text.starts_with("HTTP/1.1 204 No Content\r\n")
+        assert pre_text.contains("Access-Control-Allow-Origin: https://main.abc.amplifyapp.com\r\n")
+        assert pre_text.contains("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+        assert pre_text.contains("Access-Control-Allow-Headers: content-type\r\n")
+
+        // GET/POST de API llevan el ACAO; el POST sin JSON sigue bloqueado.
+        let h = dispatch("site/dist", req_custom("GET", "/api/health", "", "desktop.example.ts.net", ""))
+        assert h.status == 200u16 && h.cors_origin == "https://main.abc.amplifyapp.com"
+        let bad = dispatch("site/dist", req_custom("POST", "/api/ask", "{}", "desktop.example.ts.net", "text/plain"))
+        assert bad.status == 415u16 && bad.cors_origin == "https://main.abc.amplifyapp.com"
+        // Host no permitido sigue bloqueado aunque haya CORS.
+        let evil = dispatch("site/dist", req_custom("OPTIONS", "/api/ask", "", "evil.example", ""))
+        assert evil.status == 400u16 && evil.cors_origin.is_empty()
+    }
 }
 
 test "http: MIME por extensión" {

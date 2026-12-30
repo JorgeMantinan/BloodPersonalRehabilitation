@@ -1014,8 +1014,29 @@ pub fn begin_request(mut s: State, mut cmds: web.Cmds<Msg>, pending: Pending, fl
     true
 }
 
+/// URL de la API con base configurable (p. ej. Tailscale cuando la SPA se sirve
+/// desde Amplify); con base vacía usa la ruta relativa same-origin.
+pub fn api_url_with(base: str, path: str) -> str {
+    if base.is_empty() {
+        return path.clone()
+    }
+    if base.ends_with("/") {
+        let n = base.len() - 1u64
+        return "${base[0..n]}${path}"
+    }
+    "${base}${path}"
+}
+
+pub fn api_url(path: str) -> str {
+    api_url_with(API_BASE, path)
+}
+
+priv fn get_json(mut cmds: web.Cmds<Msg>, req_id: u32, path: str) {
+    cmds.fetch_get(req_id, api_url(path))
+}
+
 priv fn post_json(mut cmds: web.Cmds<Msg>, req_id: u32, url: str, body: str) {
-    let req = web.FetchReq.new("POST", url)
+    let req = web.FetchReq.new("POST", api_url(url))
     req.header("content-type", "application/json")
     req.body = body.clone()
     cmds.fetch(req_id, req)
@@ -1026,7 +1047,7 @@ pub fn init(mut s: State, mut cmds: web.Cmds<Msg>) {
     s.tab = .Today
     if !s.loaded {
         if begin_request(mut s, mut cmds, .Overview, "") {
-            cmds.fetch_get(s.req_id, "/api/overview")
+            get_json(mut cmds, s.req_id, "/api/overview")
         }
     }
     schedule_tick(s, mut cmds)
@@ -1039,14 +1060,14 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
             s.action_error = ""
             if tab == .Bugs && !s.bugs_loaded && !s.busy {
                 if begin_request(mut s, mut cmds, .Bugs, "") {
-                    cmds.fetch_get(s.req_id, "/api/bugs")
+                    get_json(mut cmds, s.req_id, "/api/bugs")
                 }
             }
         }
         .Reload => {
             s.load_error = ""
             if begin_request(mut s, mut cmds, .Overview, "") {
-                cmds.fetch_get(s.req_id, "/api/overview")
+                get_json(mut cmds, s.req_id, "/api/overview")
             }
         }
         .DismissFlash => s.flash = ""
@@ -1169,7 +1190,7 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
         .ReloadBugs => {
             s.bugs_error = ""
             if begin_request(mut s, mut cmds, .Bugs, "") {
-                cmds.fetch_get(s.req_id, "/api/bugs")
+                get_json(mut cmds, s.req_id, "/api/bugs")
             }
         }
         .BugTitle => s.bug_title = ev.value.clone()
@@ -1349,7 +1370,7 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
             schedule_tick(s, mut cmds)
             if !s.busy {
                 if begin_request(mut s, mut cmds, .Overview, "") {
-                    cmds.fetch_get(s.req_id, "/api/overview")
+                    get_json(mut cmds, s.req_id, "/api/overview")
                 }
             }
             true

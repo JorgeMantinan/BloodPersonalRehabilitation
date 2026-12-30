@@ -1,0 +1,54 @@
+# Build estático para AWS Amplify Hosting (Fase 6).
+# Compila la isla WASM con API_BASE apuntando al backend (Tailscale HTTPS) y
+# genera site\dist-amplify (+ zip listo para subir). No despliega nada.
+# Uso: powershell -ExecutionPolicy Bypass -File scripts\build-amplify.ps1 `
+#          -ApiBase https://desktop-lmacuop.tail5d62b5.ts.net
+param(
+    [string]$ApiBase = "https://desktop-lmacuop.tail5d62b5.ts.net",
+    [string]$OutDir = "site\dist-amplify"
+)
+$ErrorActionPreference = "Stop"
+if (-not (Get-Command blood -ErrorAction SilentlyContinue)) {
+    $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
+}
+$repo = Split-Path -Parent $PSScriptRoot
+Set-Location $repo
+$cfg = Join-Path $repo "webapp\config.blood"
+$wasm = Join-Path $repo "webapp\target\app.wasm"
+$api = $ApiBase.Trim().TrimEnd('/')
+if ($api -notmatch '^https?://[^\s"]+$') {
+    throw "ApiBase inválida: usa una URL http(s):// sin comillas ni espacios (p. ej. https://desktop-lmacuop.tail5d62b5.ts.net)"
+}
+$origCfg = [IO.File]::ReadAllBytes($cfg)
+$origWasm = if (Test-Path $wasm) { [IO.File]::ReadAllBytes($wasm) } else { $null }
+$outPath = Join-Path $repo $OutDir
+$zipPath = (Join-Path $repo $OutDir) + ".zip"
+try {
+    New-Item -ItemType Directory -Force webapp\target, site\target | Out-Null
+    $cfgText = "namespace rehab_ui`n`n/// Base de la API (generada por scripts/build-amplify.ps1 para Amplify).`npub const API_BASE: str = `"$api`"`n"
+    [IO.File]::WriteAllText($cfg, $cfgText, (New-Object Text.UTF8Encoding($false)))
+
+    & blood build rehab_ui.root -o webapp\target\app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+    if ($LASTEXITCODE -ne 0) { throw "build de la isla WASM para Amplify falló" }
+    & blood build rehab_site.main -o site\target\rehab-site
+    if ($LASTEXITCODE -ne 0) { throw "build del generador del sitio falló" }
+
+    if (Test-Path $outPath) { Remove-Item -Recurse -Force $outPath }
+    & .\site\target\rehab-site.exe $OutDir
+    if ($LASTEXITCODE -ne 0) { throw "generación de $OutDir falló" }
+
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    Compress-Archive -Path (Join-Path $outPath "*") -DestinationPath $zipPath -Force
+}
+finally {
+    [IO.File]::WriteAllBytes($cfg, $origCfg)
+    if ($null -ne $origWasm) { [IO.File]::WriteAllBytes($wasm, $origWasm) }
+}
+Write-Host ""
+Write-Host "Build Amplify listo (API_BASE=$api):"
+Write-Host "  carpeta: $outPath"
+Write-Host "  zip:     $zipPath"
+Write-Host ""
+Write-Host "Para desplegar manualmente en Amplify Hosting sube ese zip y arranca el servidor con:"
+Write-Host "  .\rehab\target\rehab-server.exe --port 8090 --cors-origin https://<rama>.<appid>.amplifyapp.com"
+Write-Host "El móvil necesitará Tailscale activo para llegar a la API (el estático sí es público)."
