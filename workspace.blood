@@ -1,0 +1,14 @@
+// Espacio de trabajo Blood de BloodPersonalRehabilitation (Fase 2).
+// - rehab  : backend + dominio + servidor HTTP nativo (std.sys.Net) y SQLite.
+// - webapp : isla/SPA en Blood que compila a wasm32 sin imports (blood-web).
+// - site   : constructor del sitio estático + PWA (blood-web web_build).
+Workspace {
+    members: [
+        "rehab",
+        "webapp",
+        "site",
+    ]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}
