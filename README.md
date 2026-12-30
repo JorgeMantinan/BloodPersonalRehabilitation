@@ -7,7 +7,7 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 - **Fase 1** — núcleo de dominio + SQLite + property-based tests: ✅
 - **Fase 2** — web framework (islands → WASM) + PWA + servidor HTTP en LAN: ✅
 - **Fase 3** — avisos: alertas dentro de la app + Web Push VAPID en el backend + HTTPS con Tailscale Serve: ✅
-- **Fase 4** — RAG con Bedrock (pendiente)
+- **Fase 4** — RAG con créditos AWS: S3 + Bedrock Knowledge Base sobre S3 Vectors + Amazon Nova Micro, con SigV4 implementado en Blood: ✅
 - **Fase 5** — caza de bugs en `anomalyco/blood` (paralelo, pendiente)
 - **Fase 6** — despliegue estático en Amplify (pendiente)
 
@@ -15,7 +15,7 @@ Plan y fases en [`PLAN.md`](PLAN.md).
 
 | Carpeta | Qué es |
 |---|---|
-| `rehab/` | Paquete Blood del backend: dominio (`model.blood`), esquema SQL (`schema.blood`), persistencia (`store.blood`), casos de uso (`service.blood`), API JSON (`api.blood`), Web Push/VAPID (`push.blood`), servidor HTTP sobre `std.sys.Net` (`http.blood`, `main.blood`). |
+| `rehab/` | Paquete Blood del backend: dominio (`model.blood`), esquema SQL (`schema.blood`), persistencia (`store.blood`), casos de uso (`service.blood`), API JSON (`api.blood`), Web Push/VAPID (`push.blood`), AWS SigV4 (`sigv4.blood`), RAG Bedrock (`rag.blood`), servidor HTTP sobre `std.sys.Net` (`http.blood`, `main.blood`). |
 | `webapp/` | SPA/isla en Blood puro que compila a `wasm32-unknown-unknown` sin imports con [blood-web](https://github.com/anomalyco/blood-web) (fijado por `rev` en `package.lock`). Pantallas: Hoy, Ejercicios, Registrar, Progreso y Avisos. |
 | `site/` | Constructor del sitio estático + PWA (`web_build.Site`): `dist/` con `index.html`, CSS, WASM, runtime JS, manifest, service worker, `pwa.js` e iconos. |
 | `data/` | **Ignorado por git.** Documentos personales (`guia_actualizada_C6_hombro_mano_programador.pdf`, `propuestas_de_chatgpt.txt`, texto extraído en `data/txt/`), semilla `data/catalogo_inicial.json` y base SQLite `data/rehab.db`. Nunca se sube al repo. |
@@ -51,7 +51,7 @@ Desde la raíz del repo:
 .\rehab\target\rehab-server.exe --port 8090
 ```
 
-Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--vapid-subject` (`mailto:rehab@localhost`), `--help`.
+Opciones: `--port N` (8090), `--host IP` (`0.0.0.0` = toda la LAN), `--dist DIR` (`site/dist`), `--db RUTA` (`data/rehab.db`), `--seed RUTA` (`data/catalogo_inicial.json`), `--no-seed`, `--vapid-subject` (`mailto:rehab@localhost`), `--rag-kb ID`, `--rag-region`, `--rag-model`, `--aws-profile`, `--help`.
 
 Al arrancar crea/migra `data/rehab.db`, importa la semilla personal si existe (12 ejercicios + aviso de pausa cada 30 min) y muestra las URLs.
 
@@ -83,6 +83,24 @@ tailscale serve --https=443 off                     # retirar
 - **Activar push en el móvil (con la URL HTTPS):** Avisos → *Activar notificaciones del navegador* → *Activar push en este dispositivo* (acepta el permiso) → *Enviar push de prueba*. El servidor guarda la suscripción y enviará los avisos al minuto que toque aunque la app esté cerrada.
 - **Cripto:** P-256/ECDSA de `pkg/tls` y `std.crypto` son Blood puro **sin auditar** (uso personal local). El TLS saliente lo hace `curl`; el TLS entrante lo pone Tailscale Serve (o Caddy/nginx).
 
+## RAG con Bedrock (Fase 4)
+
+Infraestructura creada en AWS (cuenta `499043705944`, región `eu-north-1`, perfil de AWS CLI `manti`):
+
+| Recurso | Valor |
+|---|---|
+| Bucket S3 (documentos) | `rehab-rag-499043705944-eun1` · `guias/guia_actualizada_C6_hombro_mano_programador.pdf`, `notas/propuestas_de_chatgpt.txt` |
+| Vector bucket S3 Vectors | `rehab-rag-vectors` · índice `rehab-rag-index` (float32, 1024 dimensiones, coseno) — **no OpenSearch** |
+| Knowledge Base | `rehab-rag` · id **`63FNBAFUPI`** · data source `RTWLKEKNA2` (S3, chunking FIXED_SIZE 300 tokens / 20 % solape, ya ingerido: 2 docs) |
+| Embeddings | `amazon.titan-embed-text-v2:0` (1024) |
+| Generación | Amazon Nova Micro · `arn:aws:bedrock:eu-north-1:499043705944:inference-profile/eu.amazon.nova-micro-v1:0` (alternativa: `eu.amazon.nova-lite-v1:0`) |
+| Rol IAM | `AmazonBedrockExecutionRoleForKB-rehab-rag` (S3 lectura, `bedrock:InvokeModel` del embedding, `s3vectors` sobre el índice) |
+
+- **Backend en Blood:** `sigv4.blood` firma AWS Signature V4 en Blood puro (SHA-256/HMAC-SHA256 de `std.crypto`, sin FFI), incluidas cabeceras `x-amz-security-token`; `rag.blood` construye `POST /retrieveAndGenerate` y parsea respuesta + citas. Las credenciales temporales se leen en cada petición con `aws configure export-credentials --profile manti --format env` (nada de claves en disco del proyecto) y el POST HTTPS lo hace `curl` (TLS del sistema). Probado con vectores fijos y contra AWS real.
+- **Pestaña Preguntar:** pregunta → respuesta de Nova Micro con lista de **citas** (documento + extracto). Endpoints: `POST /api/ask {question}` → `{answer, citations:[{source, excerpt}]}` y `GET /api/rag/status`.
+- **Arranque:** la KB queda guardada en `settings` (`rag_kb_id`); al arrancar con `--rag-kb 63FNBAFUPI` (y opcionalmente `--rag-region`, `--rag-model`, `--aws-profile`) se persiste y ya no hace falta el flag. Si se borra `data/rehab.db`, volver a pasar `--rag-kb 63FNBAFUPI`.
+- **Actualizar documentos:** subir el PDF a `s3://rehab-rag-499043705944-eun1/guias/` y lanzar `aws bedrock-agent start-ingestion-job --knowledge-base-id 63FNBAFUPI --data-source-id RTWLKEKNA2 --profile manti --region eu-north-1`.
+
 ## API JSON (las mutaciones devuelven el resumen actualizado)
 
 | Método y ruta | Cuerpo | Efecto |
@@ -100,22 +118,26 @@ tailscale serve --https=443 off                     # retirar
 | `POST /api/push/subscribe` | `{endpoint, p256dh, auth}` | Guarda la suscripción Web Push del navegador (endpoint `https://`) |
 | `POST /api/push/unsubscribe` | `{endpoint}` | Borra la suscripción |
 | `POST /api/push/test` | — | Encola un push de prueba a todas las suscripciones |
+| `GET /api/rag/status` | — | `{configured, knowledge_base_id, aws_region, model_arn}` |
+| `POST /api/ask` | `{question}` | Respuesta RAG con citas: `{answer, citations:[{source, excerpt}]}` (400/502/503 con `{error}`) |
 
 ## Tests y calidad
 
 ```powershell
 blood check   # espacio de trabajo completo
 blood lint    # 0 hallazgos
-blood test    # 46 tests (dominio + property + API + HTTP + push/VAPID + SPA)
+blood test    # 54 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + SPA)
 ```
 
 - Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers, `reminder_fires_at`/`due_reminders` y los endpoints `/api/push/*`.
 - Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, alertas al minuto, render de las 5 pantallas, gráfica SVG).
+- Fase 4: `sigv4_tests.blood` valida la firma contra dos vectores fijos (oráculo Node: GET IAM y POST Bedrock con token de sesión) y `rag_tests.blood` el parseo de respuestas con citas, el cuerpo de la petición y los endpoints. Además, verificado en vivo: `/api/ask` contra Bedrock real (respuesta + citas del PDF en ~3–4 s) y en Chrome headless pulsando la pestaña Preguntar.
 - Verificado además a mano: Chrome headless ejecutando la SPA real con alerta visible al minuto programado; sonda contra un mock HTTP en Node que descifró el push (`"Hola push desde Blood"`) y verificó el JWT; preflight contra `fcm.googleapis.com`; y servidor multiplexado respondiendo en ~5 ms con conexiones ociosas abiertas.
 
 ## Notas
 
 - Blood y blood-web son **pre-alpha**; versiones fijadas: Blood `0.0.28`, blood-web `3f1b2592` (`package.lock`), `sql`/`sql.sqlite`/`tls` de `v0.0.28`.
+- RAG (Fase 4): la criptografía usada es Blood puro sin auditar (P-256 de `pkg/tls` para VAPID, HMAC/SHA-256/AES-GCM de `std.crypto` para Web Push y SigV4); el TLS sale por `curl`/Tailscale. Coste estimado de Bedrock/S3 Vectors con estos documentos: céntimos al mes (dentro de los $1–5/mes previstos, sobre créditos AWS).
 - `site/vendor/blood-dom.min.js` es el runtime de blood-web (MIT, ver `site/vendor/blood-web.LICENSE.txt`).
 - Esta app es una herramienta de registro personal: no sustituye valoración profesional.
 
