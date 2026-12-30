@@ -1,4 +1,4 @@
-# OS
+﻿# OS
 Thumbs.db
 .DS_Store
 
@@ -18,6 +18,11 @@ target/
 # AWS Amplify Gen 3 local
 .amplify/
 amplify.local.json
+
+# Artefactos DevSecOps generados
+sbom.blood.cdx.json
+*.sarif
+zap-report.*
 
 # Node (web framework experimental de Blood)
 node_modules/

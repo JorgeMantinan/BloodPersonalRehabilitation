@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blood-linux:
+    name: Blood check/lint/test + builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-blood
+      - name: Check, lint and test (62 tests)
+        run: |
+          blood --version
+          blood check
+          blood lint
+          blood test
+      - name: Build wasm, static site and native server
+        run: |
+          mkdir -p webapp/target site/target rehab/target
+          blood build rehab_ui.root -o webapp/target/app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+          blood build rehab_site.main -o site/target/rehab-site
+          ./site/target/rehab-site site/dist
+          blood build rehab.main -o rehab/target/rehab-server
+      - name: Smoke test server + HTTP hardening
+        run: |
+          mkdir -p /tmp/rehab-ci
+          ./rehab/target/rehab-server --port 8090 --db /tmp/rehab-ci/rehab.db --no-seed > /tmp/rehab-ci/server.log 2>&1 &
+          srv=$!
+          trap 'kill $srv 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8090/api/health | grep -q '"ok":true'; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8090/api/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8090/api/health)" = "400"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' --data '{}' http://127.0.0.1:8090/api/session/start)" = "415"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS http://127.0.0.1:8090/api/ask)" = "405"

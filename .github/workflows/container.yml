@@ -1,0 +1,85 @@
+name: Container Security
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - "docker/**"
+      - "site/**"
+      - "webapp/**"
+      - "rehab/**"
+      - "scripts/build-amplify.ps1"
+      - ".github/workflows/container.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "Dockerfile"
+      - "docker/**"
+      - "site/**"
+      - "webapp/**"
+      - "rehab/**"
+      - "scripts/build-amplify.ps1"
+      - ".github/workflows/container.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-scan:
+    name: Build image + Trivy image scan + SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-blood
+
+      - name: Build static site for the container (API_BASE Tailscale)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("webapp/config.blood")
+          p.write_text(p.read_text(encoding="utf-8").replace(
+              'pub const API_BASE: str = ""',
+              'pub const API_BASE: str = "https://desktop-lmacuop.tail5d62b5.ts.net"',
+          ), encoding="utf-8")
+          PY
+          mkdir -p webapp/target site/target
+          blood build rehab_ui.root -o webapp/target/app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+          blood build rehab_site.main -o site/target/rehab-site
+          ./site/target/rehab-site site/dist-amplify
+          git checkout -- webapp/config.blood
+
+      - name: Build container image
+        run: docker build -t rehab-static:ci .
+
+      - name: Trivy image scan (HIGH/CRITICAL fixed)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: rehab-static:ci
+          format: sarif
+          output: trivy-image.sarif
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Upload Trivy image SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: container-image
+
+      - name: Generate container SBOM (CycloneDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: rehab-static:ci
+          format: cyclonedx-json
+          output-file: sbom-rehab-static.cdx.json
+          artifact-name: sbom-rehab-static.cdx.json

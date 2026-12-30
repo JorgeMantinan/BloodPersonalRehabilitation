@@ -1,0 +1,13 @@
+.git
+.github
+data
+node_modules
+**/target
+site/dist
+site/dist-amplify.zip
+sbom.blood.cdx.json
+*.log
+*.err
+.env
+.env.*
+.opencode

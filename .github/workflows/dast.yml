@@ -1,0 +1,68 @@
+name: DAST
+
+on:
+  schedule:
+    - cron: "23 3 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dast
+  cancel-in-progress: true
+
+jobs:
+  zap:
+    name: Server temporal + API checks + OWASP ZAP baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-blood
+
+      - name: Build wasm, site and server
+        run: |
+          mkdir -p webapp/target site/target rehab/target /tmp/rehab-dast
+          blood build rehab_ui.root -o webapp/target/app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+          blood build rehab_site.main -o site/target/rehab-site
+          ./site/target/rehab-site site/dist
+          blood build rehab.main -o rehab/target/rehab-server
+
+      - name: Start temporary server and security assertions
+        run: |
+          ./rehab/target/rehab-server --port 8090 --db /tmp/rehab-dast/rehab.db --no-seed > /tmp/rehab-dast/server.log 2>&1 &
+          echo $! > /tmp/rehab-dast/server.pid
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8090/api/health | grep -q '"ok":true'; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8090/api/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8090/api/health)" = "400"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: text/plain' --data '{}' http://127.0.0.1:8090/api/session/start)" = "415"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X OPTIONS http://127.0.0.1:8090/api/ask)" = "405"
+
+      - name: OWASP ZAP baseline scan (Docker)
+        run: |
+          mkdir -p zap-report
+          docker run --rm --network host \
+            -v "$PWD/zap-report:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://127.0.0.1:8090 -r zap-report.html -J zap-report.json -I -m 2
+
+      - name: Upload DAST artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dast-zap-report
+          path: |
+            zap-report/zap-report.html
+            zap-report/zap-report.json
+            /tmp/rehab-dast/server.log
+          if-no-files-found: warn
+
+      - name: Stop temporary server
+        if: always()
+        run: |
+          if [ -f /tmp/rehab-dast/server.pid ]; then kill "$(cat /tmp/rehab-dast/server.pid)" 2>/dev/null || true; fi

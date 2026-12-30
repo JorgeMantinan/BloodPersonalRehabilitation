@@ -1,0 +1,6 @@
+name: CodeQL config
+paths-ignore:
+  - site/vendor
+  - site/dist
+  - site/dist-amplify
+  - data

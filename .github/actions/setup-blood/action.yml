@@ -1,0 +1,18 @@
+name: Setup Blood 0.0.28
+description: Instala el compilador Blood fijado (0.0.28) y el toolchain C/wasm para CI
+runs:
+  using: composite
+  steps:
+    - name: Install Blood 0.0.28
+      shell: bash
+      run: |
+        curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - name: Install Clang and wasm-ld
+      shell: bash
+      run: |
+        if ! command -v clang >/dev/null || ! command -v wasm-ld >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+        fi
+        clang --version | head -n 1
