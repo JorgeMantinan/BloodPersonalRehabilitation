@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import sqlite3
 import sys
 import tempfile
@@ -37,9 +36,9 @@ REQUIRED_TABLES = {
 }
 
 
-def connect_ro(path: Path) -> sqlite3.Connection:
+def connect_ro(path: Path, timeout: float = 2.0) -> sqlite3.Connection:
     uri = "file:" + path.resolve().as_posix() + "?mode=ro"
-    conn = sqlite3.connect(uri, uri=True, timeout=10)
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -58,7 +57,16 @@ def integrity(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in conn.execute("PRAGMA integrity_check")]
 
 
-def copy_db(src_path: Path, dst_path: Path) -> None:
+def unlink_sidecars(path: Path, strict: bool = False) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            Path(str(path) + suffix).unlink(missing_ok=True)
+        except OSError:
+            if strict:
+                raise
+
+
+def copy_db(src_path: Path, dst_path: Path, label: str = "backup") -> None:
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=dst_path.name + ".", suffix=".tmp", dir=dst_path.parent)
     os.close(tmp_fd)
@@ -66,10 +74,16 @@ def copy_db(src_path: Path, dst_path: Path) -> None:
     try:
         src = connect_ro(src_path)
         try:
+            # Comprueba que la fuente se puede leer antes de entrar en backup():
+            # el servidor Blood puede mantener la BD bloqueada mientras corre.
+            src.execute("SELECT count(*) FROM sqlite_master").fetchone()
             dst = sqlite3.connect(tmp)
             try:
                 src.backup(dst)
                 dst.commit()
+                # El backup hereda el modo WAL del origen; se pasa a DELETE para
+                # que la copia sea un único .db autocontenido (sin -wal/-shm).
+                dst.execute("PRAGMA journal_mode=DELETE")
             finally:
                 dst.close()
         finally:
@@ -83,7 +97,9 @@ def copy_db(src_path: Path, dst_path: Path) -> None:
             counts = stats(check)
         finally:
             check.close()
+        unlink_sidecars(tmp)
         os.replace(tmp, dst_path)
+        unlink_sidecars(dst_path, strict=True)
         if dst_path.parent.exists():
             try:
                 dir_fd = os.open(dst_path.parent, os.O_RDONLY)
@@ -93,11 +109,12 @@ def copy_db(src_path: Path, dst_path: Path) -> None:
                     os.close(dir_fd)
             except OSError:
                 pass
-        print(f"OK backup: {dst_path} ({dst_path.stat().st_size} bytes)")
+        print(f"OK {label}: {dst_path} ({dst_path.stat().st_size} bytes)")
         print("   tablas: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
     finally:
         if tmp.exists():
             tmp.unlink()
+        unlink_sidecars(tmp)
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
@@ -113,7 +130,15 @@ def cmd_backup(args: argparse.Namespace) -> int:
     while dest.exists():
         dest = dest_dir / f"rehab-{stamp}-{n}.db"
         n += 1
-    copy_db(source, dest)
+    try:
+        copy_db(source, dest)
+    except (sqlite3.Error, OSError, RuntimeError) as exc:
+        print(
+            f"ERROR al leer {source}: {exc}. Si Rehab está en marcha, páralo con el icono Rehab "
+            "y repite el backup (el servidor mantiene la BD bloqueada).",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -163,15 +188,10 @@ def cmd_restore(args: argparse.Namespace) -> int:
         safety = target.parent / "backups" / f"pre-restore-{stamp}.db"
         copy_db(target, safety)
         print(f"Backup de seguridad del destino: {safety}")
-    tmp = target.with_name(target.name + ".restore.tmp")
-    if tmp.exists():
-        tmp.unlink()
-    shutil.copy2(backup, tmp)
     try:
-        os.replace(tmp, target)
-    except OSError as exc:
-        tmp.unlink(missing_ok=True)
-        print(f"ERROR al reemplazar {target} (¿está el servidor en marcha?): {exc}", file=sys.stderr)
+        copy_db(backup, target, "restore")
+    except (OSError, RuntimeError, sqlite3.Error) as exc:
+        print(f"ERROR al restaurar {target} (¿está el servidor en marcha?): {exc}", file=sys.stderr)
         return 1
     conn = connect_ro(target)
     try:

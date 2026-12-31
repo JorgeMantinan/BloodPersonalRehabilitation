@@ -206,10 +206,12 @@ blood test    # 64 tests (dominio + property + API + HTTP + push/VAPID + SigV4/R
 
 ## Copias de seguridad de la base local
 
-`data/rehab.db` guarda datos de salud, ajustes RAG/CORS y claves VAPID; `data/` está ignorado por git. `scripts/backup_db.py` usa la API de backup de SQLite (consistente aunque el servidor esté escribiendo) y comprueba `PRAGMA integrity_check` antes de publicar la copia.
+`data/rehab.db` guarda datos de salud, ajustes RAG/CORS y claves VAPID; `data/` está ignorado por git. `scripts/backup_db.py` usa la API de backup de SQLite, comprueba `PRAGMA integrity_check` antes de publicar la copia y la deja en un único `.db` autocontenido (`journal_mode=DELETE`, sin `-wal`/`-shm`).
+
+> **Para el servidor antes de hacer backup o restore:** mientras `rehab-server` corre mantiene la BD bloqueada para conexiones externas. El script lo detecta en ~2 s y avisa («páralo con el icono Rehab»); no se queda colgado. Para backup: doble clic en el icono Rehab (para), ejecuta el backup, y vuelve a pulsar Rehab (arranca).
 
 ```powershell
-# Crear copia en data/backups/rehab-AAAAMMDD-HHMMSS.db
+# Crear copia en data/backups/rehab-AAAAMMDD-HHMMSS.db (con Rehab parado)
 powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 backup
 # Verificar una copia (integridad + tablas esperadas + recuentos)
 powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 verify -File data\backups\rehab-AAAAMMDD-HHMMSS.db
@@ -217,7 +219,7 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 verify -File data
 powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 restore -File data\backups\rehab-AAAAMMDD-HHMMSS.db -Force
 ```
 
-La restauración hace antes un backup de seguridad del destino en `data/backups/pre-restore-*.db`, escribe de forma atómica y vuelve a verificar la integridad. Si el fichero está bloqueado por el servidor en Windows, el script falla sin dejar el destino a medias. Verificado en local: backup real de `data/rehab.db`, `verify`, `restore` a una ruta temporal y `verify` de la restauración.
+La restauración hace antes un backup de seguridad del destino en `data/backups/pre-restore-*.db`, escribe de forma atómica y vuelve a verificar la integridad. Verificado en local con Rehab parado: backup real de `data/rehab.db` (un solo fichero), `verify`, `restore` a una ruta temporal sin dejar sidecars, `verify`, arranque del servidor con la BD restaurada, y fallo rápido y limpio si se intenta con el servidor en marcha.
 
 ## Notas
 
