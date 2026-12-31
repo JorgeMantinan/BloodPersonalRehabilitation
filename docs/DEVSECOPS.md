@@ -1,6 +1,6 @@
 # DevSecOps: operación y mantenimiento
 
-El pipeline vive en `.github/workflows/` (`ci.yml`, `security.yml`, `container.yml`, `dast.yml`, `scorecard.yml`, `release.yml`). `main` está protegida por un ruleset que exige PR, 2 aprobaciones, rama actualizada, resolución de conversaciones y los checks de CI, Security y Container Security; no hay bypass, así que los cambios entran por rama + PR y revisión. OpenSSF Scorecard se ejecuta semanalmente y en cada push a `main`; su informe queda en Code Scanning (categoría `scorecard`) y como artefacto `scorecard-sarif`.
+El pipeline vive en `.github/workflows/` (`ci.yml`, `security.yml`, `container.yml`, `dast.yml`, `scorecard.yml`, `release.yml`). `main` está protegida por un ruleset que exige PR, rama actualizada, resolución de conversaciones, historial lineal y los checks de CI, Security y Container Security; no hay bypass. Mientras el proyecto tenga un único maintainer se exige 0 aprobaciones (para no bloquear el trabajo en solitario); al incorporar colaboradores, sube `required_approving_review_count` a 1–2 y activa `require_code_owner_review` con `.github/CODEOWNERS`. OpenSSF Scorecard se ejecuta semanalmente y en cada push a `main`; su informe queda en Code Scanning (categoría `scorecard`) y como artefacto `scorecard-sarif`.
 
 ## Releases y contenedor
 

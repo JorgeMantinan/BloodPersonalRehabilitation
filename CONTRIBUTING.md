@@ -38,7 +38,9 @@ archive with SHA-256 verification. `scripts/check_blood_deps.py` and
 4. Ensure `blood check`, `blood lint` and `blood test` pass locally.
 5. Open a pull request using the template. Required checks are CI, Security
    (Gitleaks, CodeQL, Semgrep, PSScriptAnalyzer, SCA/SBOM, Trivy) and Container
-   Security. `main` is protected by a ruleset and merges require review.
+   Security. `main` is protected by a ruleset; while the project has a single
+   maintainer no approval is required, and once collaborators join the ruleset
+   can require 1–2 reviews and CODEOWNERS approval.
 6. Do not force-push or rewrite shared history; PRs are squash/merge only.
 
 New behaviour needs tests. Changes to `rehab/http.blood` or `webapp/` must keep
