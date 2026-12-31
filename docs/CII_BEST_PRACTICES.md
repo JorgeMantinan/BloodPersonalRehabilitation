@@ -4,23 +4,35 @@ This repository is prepared for the OpenSSF Best Practices Badge (formerly CII
 Best Practices). The Scorecard check looks up the project by repository URL in
 the bestpractices.dev API; it does not read a badge image from the README.
 
-## One-time registration (maintainer action)
+## Registration status
+
+The project is already registered at bestpractices.dev as **ID 19111**:
+
+- Homepage / project URL: <https://rehabmanti.amplify.app/> (public static PWA;
+  it contains no secrets or health data — the API stays on the private tailnet).
+- Repository URL (auto-linked by the site and used by Scorecard):
+  <https://github.com/JorgeMantinan/BloodPersonalRehabilitation>.
+- Current badge level: `in_progress`. The form was saved before the criteria
+  were answered, so `badge_percentage_0` is 0 until the maintainer completes the
+  Passing edit page.
+
+## Complete the Passing badge (maintainer action)
 
 1. Sign in at <https://www.bestpractices.dev> with the GitHub account
    `JorgeMantinan` (OAuth).
-2. Add a new project with repository URL
-   `https://github.com/JorgeMantinan/BloodPersonalRehabilitation`.
-3. When editing the **passing** level for the first time, the site runs its
-   automation and reads `.bestpractices.json` from this repository as proposed
-   answers. Review each proposal, adjust anything needed and save.
-4. Once the site reports **Passing**, copy the badge number and add it to
+2. Open the Passing edit page for project 19111:
+   <https://www.bestpractices.dev/en/projects/19111/passing/edit>. On the first
+   edit the site runs automation and reads `.bestpractices.json` from this
+   repository as proposed answers. Review each proposal, adjust anything needed
+   and save.
+3. Once the site reports **Passing**, copy the badge number and add it to
    `README.md` (only after the project exists on bestpractices.dev):
 
    ```markdown
    [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/ID/badge)](https://www.bestpractices.dev/projects/ID)
    ```
 
-5. Re-run the Scorecard workflow (`gh workflow run scorecard.yml`) so
+4. Re-run the Scorecard workflow (`gh workflow run scorecard.yml`) so
    `CII-Best-Practices` changes from 0 to 5 (Passing) or 7 (Silver) / 10 (Gold).
 
 ## Evidence included in the repository
