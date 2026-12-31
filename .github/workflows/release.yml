@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión/tag a publicar (formato vX.Y.Z)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and publish release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-blood
+
+      - name: Resolve version and image name
+        id: ver
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            version="${{ inputs.version }}"
+          else
+            version="${GITHUB_REF_NAME}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Versión inválida: $version (usa vX.Y.Z)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${owner}/bloodpersonalrehabilitation" >> "$GITHUB_OUTPUT"
+
+      - name: Build release artifacts (static site + Linux server + SBOM)
+        run: |
+          set -euo pipefail
+          mkdir -p webapp/target site/target rehab/target release-assets
+          blood build rehab_ui.root -o webapp/target/app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+          blood build rehab_site.main -o site/target/rehab-site
+          ./site/target/rehab-site site/dist
+          python3 scripts/check_csp_hashes.py site/dist/index.html
+          blood build rehab.main -o rehab/target/rehab-server
+          python3 scripts/check_blood_deps.py
+          cp sbom.blood.cdx.json release-assets/sbom-blood.cdx.json
+          stage="$(mktemp -d)"
+          dir="rehab-${{ steps.ver.outputs.version }}"
+          mkdir -p "$stage/$dir"
+          cp -r site/dist "$stage/$dir/static"
+          cp rehab/target/rehab-server "$stage/$dir/rehab-server-linux-x86_64"
+          cp LICENSE README.md SECURITY.md CHANGELOG.md "$stage/$dir/"
+          tar -czf "release-assets/$dir-linux-x86_64.tar.gz" -C "$stage" "$dir"
+
+      - name: Build static site for container (API_BASE Tailscale)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("webapp/config.blood")
+          p.write_text(p.read_text(encoding="utf-8").replace(
+              'pub const API_BASE: str = ""',
+              'pub const API_BASE: str = "https://desktop-lmacuop.tail5d62b5.ts.net"',
+          ), encoding="utf-8")
+          PY
+          blood build rehab_ui.root -o webapp/target/app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+          ./site/target/rehab-site site/dist-amplify
+          python3 scripts/check_csp_hashes.py site/dist-amplify/index.html
+          git checkout -- webapp/config.blood
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push container image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.ver.outputs.image }}:${{ steps.ver.outputs.version }}
+            ${{ steps.ver.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.title=BloodPersonalRehabilitation
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+
+      - name: Attest container provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.ver.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest release file provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      - name: Checksums and keyless signatures
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS
+          for f in *.tar.gz sbom-blood.cdx.json; do
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "$f"
+          done
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${{ steps.ver.outputs.version }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            gh release create "$version" release-assets/* --target "$GITHUB_SHA" --title "Rehab $version" --notes-file CHANGELOG.md
+          else
+            gh release create "$version" release-assets/* --verify-tag --title "Rehab $version" --notes-file CHANGELOG.md
+          fi

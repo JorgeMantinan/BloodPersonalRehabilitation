@@ -1,6 +1,12 @@
 # DevSecOps: operación y mantenimiento
 
-El pipeline vive en `.github/workflows/` (`ci.yml`, `security.yml`, `container.yml`, `dast.yml`, `scorecard.yml`). `main` está protegida por un ruleset que exige PR y los checks de CI, Security y Container Security; no hay bypass, así que los cambios entran por rama + PR. OpenSSF Scorecard se ejecuta semanalmente y en cada push a `main`; su informe queda en Code Scanning (categoría `scorecard`) y como artefacto `scorecard-sarif`.
+El pipeline vive en `.github/workflows/` (`ci.yml`, `security.yml`, `container.yml`, `dast.yml`, `scorecard.yml`, `release.yml`). `main` está protegida por un ruleset que exige PR, 2 aprobaciones, rama actualizada, resolución de conversaciones y los checks de CI, Security y Container Security; no hay bypass, así que los cambios entran por rama + PR y revisión. OpenSSF Scorecard se ejecuta semanalmente y en cada push a `main`; su informe queda en Code Scanning (categoría `scorecard`) y como artefacto `scorecard-sarif`.
+
+## Releases y contenedor
+
+- `release.yml` se dispara con tags `v*` o manualmente (`gh workflow run release.yml -f version=v0.1.0`). Construye el tar `rehab-vX.Y.Z-linux-x86_64.tar.gz` (sitio estático + servidor Linux + docs) y `sbom-blood.cdx.json`, publica la imagen `ghcr.io/jorgemantinan/bloodpersonalrehabilitation:vX.Y.Z` y `:latest`, firma los blobs con cosign keyless (`.sigstore.json`), genera atestaciones de procedencia y crea el GitHub Release con `CHANGELOG.md`.
+- Las releases están configuradas como **inmutables** en GitHub (`repos/.../immutable-releases`) además de firmadas, para que Scorecard `Signed-Releases` y `Packaging` puedan verificarlas.
+- `CII-Best-Practices`: el repo incluye `.bestpractices.json` y `docs/CII_BEST_PRACTICES.md`; el registro en `bestpractices.dev` requiere login del maintainer y confirmar propuestas.
 
 ## Actualizar Blood
 

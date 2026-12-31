@@ -8,6 +8,8 @@ https://github.com/JorgeMantinan/BloodPersonalRehabilitation/security/advisories
 
 No abras issues públicos con detalles de vulnerabilidades. Incluye, si puedes: versión/commit afectado, pasos de reproducción, impacto y una prueba de concepto mínima.
 
+Objetivos de respuesta: acuse de recibo en un máximo de 14 días y corrección de vulnerabilidades confirmadas en un máximo de 60 días (las críticas, lo antes posible). Los informes y su seguimiento se mantienen privados hasta que haya una corrección o se acuerde su publicación.
+
 - **Versiones soportadas:** `main` (repositorio personal; sin versiones publicadas).
 - **Secretos:** no subas claves, tokens ni `data/` (documentos de salud, `rehab.db` con la clave VAPID). El repo usa secret scanning + push protection de GitHub.
 - **Despliegue:** la API local no tiene login de usuario; está pensada para LAN/tailnet de confianza. No uses `tailscale funnel` ni expongas el puerto 8090 a Internet.
