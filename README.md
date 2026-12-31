@@ -1,5 +1,11 @@
 ﻿# BloodPersonalRehabilitation
 
+[![CI](https://github.com/JorgeMantinan/BloodPersonalRehabilitation/actions/workflows/ci.yml/badge.svg)](https://github.com/JorgeMantinan/BloodPersonalRehabilitation/actions/workflows/ci.yml)
+[![Security](https://github.com/JorgeMantinan/BloodPersonalRehabilitation/actions/workflows/security.yml/badge.svg)](https://github.com/JorgeMantinan/BloodPersonalRehabilitation/actions/workflows/security.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/JorgeMantinan/BloodPersonalRehabilitation/badge)](https://securityscorecards.dev/viewer/?uri=github.com/JorgeMantinan/BloodPersonalRehabilitation)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/JorgeMantinan/BloodPersonalRehabilitation?display_name=tag)](https://github.com/JorgeMantinan/BloodPersonalRehabilitation/releases)
+
 App personal de rehabilitación (cervical C6, hombro y mano) escrita **100% en Blood**.
 Plan y fases en [`PLAN.md`](PLAN.md).
 
