@@ -90,6 +90,70 @@ priv fn log_symptom(pain_level: u8, pain_minutes: u64, swelling: Option<Swelling
     add_symptom(entry)?
 }
 
+/// Corrige una serie ya registrada (mismos id, sesi�n y hora; cambian los datos
+/// de la serie). El ejercicio debe existir en el cat�logo.
+priv fn edit_record(id: i64, exercise_slug: str, set_number: u64, reps: u64, hold_seconds: u64, mobility_deg: Option<u16>, pain_before: u8, pain_after: u8, note: str) -> SetRecord needs { sql.Db } fails { sql.Error, Error } {
+    let existing = find_set_record(id)?
+    let .Some(old) = existing else {
+        fail reject("id", "registro inexistente")
+    }
+    if find_exercise(exercise_slug)? is .None {
+        fail reject("exercise_slug", "ejercicio inexistente en el cat�logo")
+    }
+    let updated = SetRecord {
+        id: old.id,
+        session_id: old.session_id,
+        exercise_slug: exercise_slug.clone(),
+        set_number,
+        reps,
+        hold_seconds,
+        mobility_deg,
+        pain_before,
+        pain_after,
+        recorded_at: old.recorded_at,
+        note: note.clone(),
+    }
+    let saved = update_set_record(updated)?
+    let .Some(record) = saved else {
+        fail reject("id", "registro inexistente")
+    }
+    record
+}
+
+/// Borra una serie por id. Devuelve false si no exist�a.
+priv fn remove_record(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    delete_set_record(id)?
+}
+
+/// Corrige un s�ntoma ya anotado (mismos id y hora; cambian los datos).
+priv fn edit_symptom(id: i64, pain_level: u8, pain_minutes: u64, swelling: Option<Swelling>, task: Task, tingling: bool, weakness: bool, note: str) -> SymptomEntry needs { sql.Db } fails { sql.Error, Error } {
+    let existing = find_symptom(id)?
+    let .Some(old) = existing else {
+        fail reject("id", "s�ntoma inexistente")
+    }
+    let updated = SymptomEntry {
+        id: old.id,
+        recorded_at: old.recorded_at,
+        pain_level,
+        pain_minutes,
+        swelling,
+        task,
+        tingling,
+        weakness,
+        note: note.clone(),
+    }
+    let saved = update_symptom(updated)?
+    let .Some(entry) = saved else {
+        fail reject("id", "s�ntoma inexistente")
+    }
+    entry
+}
+
+/// Borra un s�ntoma por id. Devuelve false si no exist�a.
+priv fn remove_symptom(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    delete_symptom(id)?
+}
+
 /// Avisos que tocan hoy a partir de `now_ts` (segundos Unix), ordenados por
 /// minuto local. `utc_offset_seconds` es el desplazamiento del huso horario.
 priv fn upcoming_reminders(now_ts: i64, utc_offset_seconds: i64) -> Vec<Upcoming> needs { sql.Db } fails { sql.Error } {

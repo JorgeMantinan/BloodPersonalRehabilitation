@@ -41,20 +41,66 @@ priv fn draw_tabs(s: State, mut v: web.View<Msg>) {
     }
 }
 
+priv fn draw_record_edit(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("form-grid")
+        v.label { v =>
+            v.class("field field--wide")
+            v.span { v => v.text("Ejercicio") }
+            exercise_select(s.edit_rec_slug.clone(), .EditRecSlug, mut v, s)
+        }
+        number_field("Serie nº", "1", s.edit_rec_set, .EditRecSet, mut v)
+        number_field("Repeticiones", "0", s.edit_rec_reps, .EditRecReps, mut v)
+        number_field("Mantenido (s)", "0", s.edit_rec_hold, .EditRecHold, mut v)
+        number_field("Movilidad (º)", "opcional", s.edit_rec_mobility, .EditRecMobility, mut v)
+        number_field("Dolor antes (0-10)", "0", s.edit_rec_pain_before, .EditRecPainBefore, mut v)
+        number_field("Dolor después (0-10)", "0", s.edit_rec_pain_after, .EditRecPainAfter, mut v)
+    }
+    v.label { v =>
+        v.class("field")
+        v.span { v => v.text("Nota") }
+        v.input { v =>
+            v.type_attr("text")
+            v.placeholder("opcional")
+            v.value_prop(s.edit_rec_note)
+            v.on_input(.EditRecNote)
+        }
+    }
+    if !s.edit_rec_error.is_empty() {
+        v.p { v => v.class("error"); v.text(s.edit_rec_error) }
+    }
+    v.div { v =>
+        v.class("row__actions")
+        primary(mut v, "Guardar cambios", .SubmitEditRecord, s.busy)
+        btn(mut v, "Cancelar", .CancelEditRecord, "btn--ghost", s.busy)
+    }
+}
+
 priv fn draw_record_item(s: State, r: SetRow, mut v: web.View<Msg>) {
     v.li { v =>
-        v.class("row")
-        v.span { v =>
-            v.class("row__main")
-            v.text("${exercise_name(s.exercises.view_of(), r.exercise_slug)} · serie ${r.set_number}")
-        }
-        v.small { v =>
-            v.class("row__meta")
-            let meta = "${dose_summary(r)} · dolor ${r.pain_before}→${r.pain_after}"
-            if !r.note.is_empty() {
-                meta.push(" · ${r.note}")
+        if s.edit_record_id == r.id {
+            v.class("row row--edit")
+            v.strong { v => v.class("row__main"); v.text("Editar serie") }
+            draw_record_edit(s, mut v)
+        } else {
+            v.class("row")
+            v.span { v =>
+                v.class("row__main")
+                v.text("${exercise_name(s.exercises.view_of(), r.exercise_slug)} · serie ${r.set_number}")
             }
-            v.text(meta)
+            v.small { v =>
+                v.class("row__meta")
+                let meta = "${dose_summary(r)} · dolor ${r.pain_before}→${r.pain_after}"
+                if !r.note.is_empty() {
+                    meta.push(" · ${r.note}")
+                }
+                v.text(meta)
+            }
+            v.div { v =>
+                v.class("row__actions")
+                btn(mut v, "Editar", .EditRecord(r.id), "btn--ghost", s.busy)
+                btn(mut v, "Borrar", .DeleteRecord(r.id), "btn--danger", s.busy)
+            }
         }
     }
 }
@@ -64,6 +110,131 @@ priv fn stat_box(label: str, value: str, mut v: web.View<Msg>) {
         v.class("stat")
         v.strong { v => v.class("stat__value"); v.text(value) }
         v.span { v => v.class("stat__label"); v.text(label) }
+    }
+}
+
+priv fn draw_symptom_edit(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("form-grid")
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Dolor (0-10)") }
+            v.input { v =>
+                v.type_attr("number")
+                v.attr("inputmode", "numeric")
+                v.attr("min", "0")
+                v.attr("max", "10")
+                v.value_prop(s.edit_sym_pain)
+                v.on_input(.EditSymPain)
+            }
+        }
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Duró (min)") }
+            v.input { v =>
+                v.type_attr("number")
+                v.attr("inputmode", "numeric")
+                v.attr("min", "0")
+                v.placeholder("0")
+                v.value_prop(s.edit_sym_minutes)
+                v.on_input(.EditSymMinutes)
+            }
+        }
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Hinchazón del índice") }
+            v.select { v =>
+                v.on_change(.EditSymSwelling)
+                v.option { v => v.attr("value", ""); v.text("sin dato") }
+                v.option { v => v.attr("value", "unchanged"); v.text("igual") }
+                v.option { v => v.attr("value", "more"); v.text("más") }
+                v.option { v => v.attr("value", "less"); v.text("menos") }
+                v.value_prop(s.edit_sym_swelling)
+            }
+        }
+        v.label { v =>
+            v.class("field")
+            v.span { v => v.text("Tarea") }
+            v.select { v =>
+                v.on_change(.EditSymTask)
+                v.option { v => v.attr("value", "rest"); v.text("descanso") }
+                v.option { v => v.attr("value", "keyboard"); v.text("teclado") }
+                v.option { v => v.attr("value", "mouse"); v.text("ratón") }
+                v.option { v => v.attr("value", "other"); v.text("otras") }
+                v.value_prop(s.edit_sym_task)
+            }
+        }
+    }
+    v.div { v =>
+        v.class("checks")
+        v.label { v =>
+            v.class("check")
+            v.input { v =>
+                v.type_attr("checkbox")
+                v.checked_prop(s.edit_sym_tingling)
+                v.on_change(.EditSymTingling)
+            }
+            v.span { v => v.text("Hormigueo") }
+        }
+        v.label { v =>
+            v.class("check")
+            v.input { v =>
+                v.type_attr("checkbox")
+                v.checked_prop(s.edit_sym_weakness)
+                v.on_change(.EditSymWeakness)
+            }
+            v.span { v => v.text("Cambio de fuerza") }
+        }
+    }
+    v.label { v =>
+        v.class("field")
+        v.span { v => v.text("Nota") }
+        v.input { v =>
+            v.type_attr("text")
+            v.placeholder("opcional")
+            v.value_prop(s.edit_sym_note)
+            v.on_input(.EditSymNote)
+        }
+    }
+    if !s.edit_sym_error.is_empty() {
+        v.p { v => v.class("error"); v.text(s.edit_sym_error) }
+    }
+    v.div { v =>
+        v.class("row__actions")
+        primary(mut v, "Guardar cambios", .SubmitEditSymptom, s.busy)
+        btn(mut v, "Cancelar", .CancelEditSymptom, "btn--ghost", s.busy)
+    }
+}
+
+priv fn draw_symptom_item(s: State, sym: Symptom, mut v: web.View<Msg>) {
+    v.li { v =>
+        if s.edit_symptom_id == sym.id {
+            v.class("row row--edit")
+            v.strong { v => v.class("row__main"); v.text("Editar síntoma") }
+            draw_symptom_edit(s, mut v)
+        } else {
+            v.class("row")
+            let line = "Dolor ${sym.pain_level}/10 · ${sym.pain_minutes} min · ${task_label(sym.task)}"
+            let swell = swelling_label(sym.swelling)
+            if !swell.is_empty() {
+                line.push(" · ${swell}")
+            }
+            if sym.tingling {
+                line.push(" · hormigueo")
+            }
+            if sym.weakness {
+                line.push(" · fuerza")
+            }
+            v.span { v => v.class("row__main"); v.text(line) }
+            if !sym.note.is_empty() {
+                v.small { v => v.class("row__meta"); v.text(sym.note) }
+            }
+            v.div { v =>
+                v.class("row__actions")
+                btn(mut v, "Editar", .EditSymptom(sym.id), "btn--ghost", s.busy)
+                btn(mut v, "Borrar", .DeleteSymptom(sym.id), "btn--danger", s.busy)
+            }
+        }
     }
 }
 
@@ -237,24 +408,7 @@ priv fn draw_today(s: State, mut v: web.View<Msg>) {
                 let shown: u64 = if n > 5u64 { 5u64 } else { n }
                 for k in 0..shown {
                     let sym = s.symptoms[n - 1u64 - k]
-                    v.li { v =>
-                        v.class("row")
-                        let line = "Dolor ${sym.pain_level}/10 · ${sym.pain_minutes} min · ${task_label(sym.task)}"
-                        let swell = swelling_label(sym.swelling)
-                        if !swell.is_empty() {
-                            line.push(" · ${swell}")
-                        }
-                        if sym.tingling {
-                            line.push(" · hormigueo")
-                        }
-                        if sym.weakness {
-                            line.push(" · fuerza")
-                        }
-                        v.span { v => v.class("row__main"); v.text(line) }
-                        if !sym.note.is_empty() {
-                            v.small { v => v.class("row__meta"); v.text(sym.note) }
-                        }
-                    }
+                    draw_symptom_item(s, sym, mut v)
                 }
             }
         }

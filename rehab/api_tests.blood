@@ -213,3 +213,69 @@ test "api: progreso de 14 días con series y dolor medio" {
         assert p.days[13].day == "1970-01-03" && p.days[13].sets == 0u64 && p.days[13].pain_x10 == -1i64
     }
 }
+
+test "api: editar y borrar series y síntomas" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.MemoryWith(migrations: migrations()) } {
+        assert seed_from_json(SEED_FIXTURE)? == 2u64
+        let start = post_reply("/api/session/start", "{}")
+        let ov0 = std.json.decode<OverviewDto>(start.json)?
+        let .Some(sess) = ov0.session else { assert false; return }
+
+        // Crear dos series y editar la primera (cambia set_number y datos; conserva id/session_id/recorded_at).
+        assert post_reply("/api/records", "{\"session_id\":${sess.id},\"exercise_slug\":\"respiracion\",\"set_number\":1,\"hold_seconds\":60,\"pain_before\":1,\"pain_after\":2}").status == 200u16
+        let r2 = post_reply("/api/records", "{\"session_id\":${sess.id},\"exercise_slug\":\"respiracion\",\"set_number\":2,\"hold_seconds\":70,\"pain_after\":3}")
+        let ov2 = std.json.decode<OverviewDto>(r2.json)?
+        let id1 = ov2.records[0].id
+        let id2 = ov2.records[1].id
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        let upd = post_reply("/api/records/update", "{\"id\":${id1},\"exercise_slug\":\"respiracion\",\"set_number\":3,\"reps\":5,\"hold_seconds\":90,\"mobility_deg\":120,\"pain_before\":0,\"pain_after\":1,\"note\":\"corregido\"}")
+        assert upd.status == 200u16
+        let ovu = std.json.decode<OverviewDto>(upd.json)?
+        assert ovu.records.len() == 2u64
+        assert ovu.records[0].id == id1 && ovu.records[0].session_id == sess.id && ovu.records[0].set_number == 3u64
+        assert ovu.records[0].reps == 5u64 && ovu.records[0].hold_seconds == 90u64 && ovu.records[0].mobility_deg == .Some(120u16)
+        assert ovu.records[0].recorded_at == 0i64 && ovu.records[0].note == "corregido"
+        assert ovu.records[1].set_number == 2u64
+
+        // Duplicar la combinación (sesión, ejercicio, set_number) de la otra serie: 400.
+        let dup = post_reply("/api/records/update", "{\"id\":${id1},\"exercise_slug\":\"respiracion\",\"set_number\":2}")
+        assert dup.status == 400u16 && dup.json.contains("serie")
+        // Ejercicio inexistente, dolor > 10 e id inexistente: 400.
+        assert post_reply("/api/records/update", "{\"id\":${id1},\"exercise_slug\":\"inventado\",\"set_number\":1}").status == 400u16
+        assert post_reply("/api/records/update", "{\"id\":${id1},\"exercise_slug\":\"respiracion\",\"set_number\":1,\"pain_after\":11}").status == 400u16
+        assert post_reply("/api/records/update", "{\"id\":999,\"exercise_slug\":\"respiracion\",\"set_number\":1}").status == 400u16
+
+        // Cerrar la sesión no impide corregir una serie ya registrada.
+        assert post_reply("/api/session/finish", "{\"session_id\":${sess.id}}").status == 200u16
+        let upd_closed = post_reply("/api/records/update", "{\"id\":${id1},\"exercise_slug\":\"respiracion\",\"set_number\":3,\"note\":\"post-cierre\"}")
+        assert upd_closed.status == 200u16
+
+        // Borrar la segunda serie y comprobar que desaparece y que el progreso se recalcula.
+        let del = post_reply("/api/records/delete", "{\"id\":${id2}}")
+        assert del.status == 200u16
+        let ovd = std.json.decode<OverviewDto>(del.json)?
+        assert ovd.records.len() == 1u64 && ovd.records[0].id == id1
+        assert ovd.progress.total_sets == 1u64
+        assert post_reply("/api/records/delete", "{\"id\":${id2}}").status == 404u16
+        assert post_reply("/api/records/delete", "{roto").status == 400u16
+
+        // Síntomas: crear, editar y borrar.
+        let sr = post_reply("/api/symptoms", "{\"pain_level\":5,\"pain_minutes\":30,\"task\":\"mouse\",\"note\":\"inicial\"}")
+        assert sr.status == 200u16
+        let ovs = std.json.decode<OverviewDto>(sr.json)?
+        let sym_id = ovs.symptoms[0].id
+        let su = post_reply("/api/symptoms/update", "{\"id\":${sym_id},\"pain_level\":2,\"pain_minutes\":10,\"swelling\":\"less\",\"task\":\"rest\",\"tingling\":false,\"weakness\":true,\"note\":\"corregido\"}")
+        assert su.status == 200u16
+        let ovsu = std.json.decode<OverviewDto>(su.json)?
+        assert ovsu.symptoms.len() == 1u64 && ovsu.symptoms[0].id == sym_id && ovsu.symptoms[0].pain_level == 2
+        assert ovsu.symptoms[0].swelling == .Some("less") && ovsu.symptoms[0].task == "rest" && ovsu.symptoms[0].weakness && !ovsu.symptoms[0].tingling
+        assert ovsu.symptoms[0].note == "corregido" && ovsu.symptoms[0].recorded_at == 120i64
+        assert post_reply("/api/symptoms/update", "{\"id\":${sym_id},\"pain_level\":11}").status == 400u16
+        assert post_reply("/api/symptoms/update", "{\"id\":999,\"pain_level\":2}").status == 400u16
+        let sd = post_reply("/api/symptoms/delete", "{\"id\":${sym_id}}")
+        assert sd.status == 200u16
+        let ovsd = std.json.decode<OverviewDto>(sd.json)?
+        assert ovsd.symptoms.is_empty()
+        assert post_reply("/api/symptoms/delete", "{\"id\":${sym_id}}").status == 404u16
+    }
+}

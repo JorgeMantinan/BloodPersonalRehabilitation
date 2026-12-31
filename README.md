@@ -154,8 +154,12 @@ aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplif
 | `GET /api/overview` | — | `OverviewDto`: hoy, `local_minute`, sesión, catálogo, registros de hoy, síntomas, avisos, próximos y progreso de 14 días |
 | `POST /api/session/start` | `{note}` | Abre (idempotente) la sesión de hoy |
 | `POST /api/records` | `{session_id, exercise_slug, set_number, reps, hold_seconds, mobility_deg, pain_before, pain_after, note}` | Registra una serie |
+| `POST /api/records/update` | `{id, exercise_slug, set_number, reps?, hold_seconds?, mobility_deg?, pain_before?, pain_after?, note?}` | Corrige una serie (conserva sesión y hora; 400 si el id no existe o duplica serie) |
+| `POST /api/records/delete` | `{id}` | Borra una serie; 404 si no existe |
 | `POST /api/session/finish` | `{session_id}` | Cierra la sesión de hoy |
 | `POST /api/symptoms` | `{pain_level, pain_minutes, swelling, task, tingling, weakness, note}` | Anota un síntoma para la consulta |
+| `POST /api/symptoms/update` | `{id, pain_level, pain_minutes?, swelling?, task?, tingling?, weakness?, note?}` | Corrige un síntoma (conserva la hora; 400 si el id no existe) |
+| `POST /api/symptoms/delete` | `{id}` | Borra un síntoma; 404 si no existe |
 | `POST /api/reminders` | `{title, kind, exercise_slug, daily_at_minute, every_minutes, window_from, window_to}` | Crea un aviso |
 | `POST /api/reminders/toggle` | `{id, enabled}` | Activa/desactiva |
 | `POST /api/reminders/delete` | `{id}` | Borra |
@@ -176,27 +180,44 @@ aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplif
 ```powershell
 blood check   # espacio de trabajo completo
 blood lint    # 0 hallazgos
-blood test    # 62 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + bugs + SPA)
+blood test    # 64 tests (dominio + property + API + HTTP + push/VAPID + SigV4/RAG + bugs + edición/borrado + SPA)
 ```
 
 - Backend: SQLite en memoria (`sql.sqlite.Memory*`), reloj simulado (`Clock.Fixed`/`Clock.Test`), `TempDir` para estáticos. `push_tests.blood` comprueba el cifrado `aes128gcm` byte a byte contra un vector generado con Node.js, verifica el JWT VAPID con `tls.ecdsa_verify`, los helpers, `reminder_fires_at`/`due_reminders` y los endpoints `/api/push/*`.
-- Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, alertas al minuto, render de las 5 pantallas, gráfica SVG).
+- Frontend: tests nativos de la lógica de la SPA (JSON, formularios, reducer/notify, alertas al minuto, render de las pantallas, gráfica SVG, edición inline y borrado de series y síntomas). Verificado en Chrome headless contra una BD temporal: crear/editar/borrar serie y síntoma, con CSP por hash y COOP/COEP activos y sin errores de consola.
+- **Corregir y borrar registros:** en «Registrar» y «Hoy» cada serie de hoy y cada síntoma muestra botones `Editar` (formulario inline con `Guardar cambios`/`Cancelar`) y `Borrar`; las mutaciones devuelven el resumen actualizado y recalculan el progreso. Las series se pueden corregir aunque la sesión ya esté cerrada.
 - Fase 4: `sigv4_tests.blood` valida la firma contra dos vectores fijos (oráculo Node: GET IAM y POST Bedrock con token de sesión) y `rag_tests.blood` el parseo de respuestas con citas, el cuerpo de la petición y los endpoints. Además, verificado en vivo: `/api/ask` contra Bedrock real (respuesta + citas del PDF en ~3-4 s) y en Chrome headless pulsando la pestaña Preguntar.
 - Fase 5: `bugs_tests.blood` cubre semilla, validaciones, CRUD y `/api/bugs`; `webapp/app_tests.blood` cubre el flujo completo de la pestaña Bugs. Verificado en Chrome headless (con BD temporal): alta de bug con HTML en el título sin XSS, limpieza del formulario tras guardar, cambio de estado, enlace al issue, borrado y limpieza de los campos de Registrar tras guardar una serie.
-- Seguridad HTTP: `http_tests.blood` cubre `host_allowed` (DNS rebinding), `is_json_content_type`, `clean_cors_origin` y el rechazo 400/415 en `dispatch`; `webapp/app_tests.blood` prueba `api_url_with` con base vacía/con barra/sin barra. Verificado en vivo contra Tailscale (`Host *.ts.net` → 200), `Host: evil.example` → 400, POST `text/plain`/form → 415, preflight CORS con `--cors-origin` → 204 + `Access-Control-Allow-Origin`, y la SPA completa en Chrome headless.
-- Fase 6 (desplegado en Amplify Gen 3): `aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplify --app rehabmanti` → **https://rehabmanti.amplify.app/** (deployment actual `ddt5tj74kt`, `SUCCEEDED`); WASM `application/wasm` 200 y CORS/preflight correctos para ese origen. Verificado en Chrome headless con el permiso de red local: la SPA de Amplify carga el resumen y responde una pregunta RAG con citas llamando a la API en Tailscale; `blood test` 62/62.
+- Seguridad HTTP: `http_tests.blood` cubre `host_allowed` (DNS rebinding), `is_json_content_type`, `clean_cors_origin`, cabeceras de seguridad (XFO, CSP por hash sin `unsafe-inline`, COOP/COEP/CORP) y el rechazo 400/415 en `dispatch`; `webapp/app_tests.blood` prueba `api_url_with` con base vacía/con barra/sin barra. Verificado en vivo contra Tailscale (`Host *.ts.net` → 200), `Host: evil.example` → 400, POST `text/plain`/form → 415, preflight CORS con `--cors-origin` → 204 + `Access-Control-Allow-Origin`, y la SPA completa en Chrome headless.
+- Fase 6 (desplegado en Amplify Gen 3): `aws amplifygen3 deploy -e production --profile manti --prebuilt site/dist-amplify --app rehabmanti` → **https://rehabmanti.amplify.app/** (deployment actual `ddt5tj74kt`, `SUCCEEDED`); WASM `application/wasm` 200 y CORS/preflight correctos para ese origen. Verificado en Chrome headless con el permiso de red local: la SPA de Amplify carga el resumen y responde una pregunta RAG con citas llamando a la API en Tailscale; `blood test` 64/64.
 - Verificado además a mano: Chrome headless ejecutando la SPA real con alerta visible al minuto programado; sonda contra un mock HTTP en Node que descifró el push (`"Hola push desde Blood"`) y verificó el JWT; preflight contra `fcm.googleapis.com`; y servidor multiplexado respondiendo en ~5 ms con conexiones ociosas abiertas.
 
 ## DevSecOps (GitHub Actions)
 
-- `.github/workflows/ci.yml`: Blood `0.0.28` en Ubuntu (`install.sh` + `clang`/`lld`), `blood check`, `blood lint`, `blood test`, builds WASM/sitio/servidor y smoke test HTTP (salud 200, `Host` no permitido 400, POST sin JSON 415, `OPTIONS` sin CORS 405).
-- `.github/workflows/security.yml`: Gitleaks (secretos), CodeQL (`javascript-typescript` y `actions`, ignorando `site/vendor`), Semgrep OSS en Docker (SARIF), PSScriptAnalyzer, política SCA/SBOM de Blood, Dependency Review en PRs y Trivy fs (vulnerabilidades, secretos y misconfigs). Los SARIF van a Code Scanning con permisos mínimos.
-- `.github/workflows/container.yml`: construye el `Dockerfile` opcional (nginx unprivileged `1.30.9`, usuario `nginx`, puerto 8080, fijado por digest), arranca el contenedor para comprobar usuario y cabeceras, escanea la imagen con Trivy (gate HIGH/CRITICAL con fix) y genera SBOM CycloneDX con Syft.
-- `.github/workflows/dast.yml` (semanal y manual): servidor temporal con BD en `/tmp` y `--no-seed` (nunca `data/rehab.db`), aserciones HTTP y OWASP ZAP baseline en Docker con informes HTML/JSON como artefacto. El gate es 0 FAIL; los avisos de CSP (`unsafe-inline` del runtime de blood-web) y COOP/COEP quedan documentados en el informe.
-- `.github/dependabot.yml`: actualiza acciones y la imagen Docker semanalmente; las acciones están fijadas por SHA de commit. `SECURITY.md` indica cómo reportar en privado.
+- `.github/workflows/ci.yml`: Blood `0.0.28` en `ubuntu-24.04` desde el tarball oficial con SHA-256 fijado (sin `curl | sh`), `clang`/`lld`, `blood check`, `blood lint`, `blood test` (64 tests), builds WASM/sitio/servidor, verificación de hashes CSP y smoke test HTTP (salud 200, `Host` no permitido 400, POST sin JSON 415, `OPTIONS` sin CORS 405).
+- `.github/workflows/security.yml`: Gitleaks (secretos), CodeQL (`javascript-typescript` y `actions`, ignorando `site/vendor`), Semgrep OSS en Docker (SARIF) con reglas propias para Blood (`.semgrep/blood-rules.yml`: prohíbe `std.Unsafe`, CORS comodín y claves privadas hardcodeadas), PSScriptAnalyzer, política SCA/SBOM de Blood, Dependency Review en PRs y Trivy fs (vulnerabilidades, secretos y misconfigs). Los SARIF van a Code Scanning con permisos mínimos.
+- `.github/workflows/container.yml`: se ejecuta en cada push a `main` y en cada PR (es check obligatorio del ruleset). Construye el `Dockerfile` opcional (nginx unprivileged `1.30.9`, usuario `nginx`, puerto 8080, fijado por digest), arranca el contenedor para comprobar usuario y cabeceras (incluidas COOP/COEP/CORP y CSP por hash), escanea la imagen con Trivy (gate HIGH/CRITICAL con fix) y genera SBOM CycloneDX con Syft.
+- `.github/workflows/dast.yml` (semanal y manual): servidor temporal con BD en `/tmp` y `--no-seed` (nunca `data/rehab.db`), aserciones HTTP y OWASP ZAP baseline en Docker con informes HTML/JSON como artefacto. El gate es 0 FAIL; los avisos que queden son informativos (aplicación moderna/caché) y quedan en el informe.
+- `.github/dependabot.yml`: actualiza acciones y la imagen Docker semanalmente; las acciones están fijadas por SHA de commit. `SECURITY.md` indica cómo reportar en privado. `main` está protegida con un ruleset: exige PR y los checks de CI, Security y Container Security (sin bypass); el mantenimiento de digests, Blood y hashes CSP está en `docs/DEVSECOPS.md`.
 - **SCA de Blood:** Dependabot, OSV y Trivy no entienden `package.lock`/`package.blood` (dependencias Git pinneadas). `scripts/check_blood_deps.py` valida URL `https`, commit/rev de 40 hex y hash `blake3`, y genera `sbom.blood.cdx.json` (CycloneDX 1.5). Es una política de fijado y trazabilidad, no un escáner de CVEs: si upstream publica un aviso, hay que revisar el commit fijado a mano.
 - **Docker en el pipeline:** se usa para herramientas de seguridad (Semgrep y ZAP, imágenes oficiales fijadas por digest) y para construir/escanear la imagen opcional del estático. El backend real sigue siendo nativo (PC + Tailscale) y el hosting principal es Amplify: no hay contenedor de producción que escanear. Todas las acciones están fijadas por SHA de commit; al actualizar una imagen de herramienta hay que resolver su digest nuevo (Dependabot no actualiza los `docker run` embebidos en YAML).
-- Cabeceras de seguridad: el servidor Blood y `docker/nginx.conf` envían `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY`, `Permissions-Policy` y CSP con `frame-ancestors 'none'`/`form-action 'none'` (la CSP permite el script/estilo inline que inyecta blood-web y `wasm-unsafe-eval`). El `allowed` de `connect-src` en nginx incluye la URL Tailscale de la API.
+- Cabeceras de seguridad: el servidor Blood y `docker/nginx.conf` envían `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy: same-origin` y CSP sin `unsafe-inline` (los dos bloques inline de blood-web van por hash SHA-256; `scripts/check_csp_hashes.py` lo verifica en CI; el WASM usa `wasm-unsafe-eval`; `frame-ancestors 'none'`/`form-action 'none'`). El `connect-src` de nginx incluye la URL Tailscale de la API.
+- **Limitación de Amplify Gen 3:** el hosting estático prebuilt de Amplify no permite configurar cabeceras de respuesta personalizadas (`amplify.jsonc` solo tiene rutas/redirects/rewrites; `customHttp.yml` es de Amplify Hosting clásico). Comprobado con `curl -I` el 2026-12-31: `https://rehabmanti.amplify.app/` sirve HSTS y `X-Content-Type-Options: nosniff` por defecto, pero no XFO/CSP/Permissions-Policy/COOP/COEP/CORP. El endurecimiento completo aplica al servidor Blood (LAN/Tailscale) y a la imagen nginx opcional; si se quiere en el dominio público habría que poner un CloudFront propio delante o cambiar de hosting.
+
+## Copias de seguridad de la base local
+
+`data/rehab.db` guarda datos de salud, ajustes RAG/CORS y claves VAPID; `data/` está ignorado por git. `scripts/backup_db.py` usa la API de backup de SQLite (consistente aunque el servidor esté escribiendo) y comprueba `PRAGMA integrity_check` antes de publicar la copia.
+
+```powershell
+# Crear copia en data/backups/rehab-AAAAMMDD-HHMMSS.db
+powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 backup
+# Verificar una copia (integridad + tablas esperadas + recuentos)
+powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 verify -File data\backups\rehab-AAAAMMDD-HHMMSS.db
+# Restaurar: PARA primero el servidor de Rehab (icono Rehab) y confirma con -Force
+powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 restore -File data\backups\rehab-AAAAMMDD-HHMMSS.db -Force
+```
+
+La restauración hace antes un backup de seguridad del destino en `data/backups/pre-restore-*.db`, escribe de forma atómica y vuelve a verificar la integridad. Si el fichero está bloqueado por el servidor en Windows, el script falla sin dejar el destino a medias. Verificado en local: backup real de `data/rehab.db`, `verify`, `restore` a una ruta temporal y `verify` de la restauración.
 
 ## Notas
 

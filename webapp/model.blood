@@ -129,6 +129,19 @@ pub struct RecordBody {
     pub note: str
 }
 
+@derive(std.Json)
+pub struct UpdateRecordBody {
+    pub id: i64
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64
+    pub hold_seconds: u64
+    pub mobility_deg: Option<u16>
+    pub pain_before: u8
+    pub pain_after: u8
+    pub note: str
+}
+
 @derive(std.Json, Copy, Eq, Show)
 pub struct FinishBody {
     pub session_id: i64
@@ -136,6 +149,18 @@ pub struct FinishBody {
 
 @derive(std.Json)
 pub struct SymptomBody {
+    pub pain_level: u8
+    pub pain_minutes: u64
+    pub swelling: Option<str>
+    pub task: str
+    pub tingling: bool
+    pub weakness: bool
+    pub note: str
+}
+
+@derive(std.Json)
+pub struct UpdateSymptomBody {
+    pub id: i64
     pub pain_level: u8
     pub pain_minutes: u64
     pub swelling: Option<str>
@@ -258,8 +283,12 @@ pub enum Pending {
     Overview
     Start
     RecordForm
+    RecordUpdate
+    RecordDelete
     Finish
     SymptomForm
+    SymptomUpdate
+    SymptomDelete
     ReminderForm
     ReminderToggle
     ReminderDelete
@@ -288,6 +317,18 @@ pub enum Msg {
     RecPainAfter
     RecNote
     SubmitRecord
+    EditRecord(i64)
+    CancelEditRecord
+    EditRecSlug
+    EditRecSet
+    EditRecReps
+    EditRecHold
+    EditRecMobility
+    EditRecPainBefore
+    EditRecPainAfter
+    EditRecNote
+    SubmitEditRecord
+    DeleteRecord(i64)
     SymPain
     SymMinutes
     SymSwelling
@@ -296,6 +337,17 @@ pub enum Msg {
     SymWeakness
     SymNote
     SubmitSymptom
+    EditSymptom(i64)
+    CancelEditSymptom
+    EditSymPain
+    EditSymMinutes
+    EditSymSwelling
+    EditSymTask
+    EditSymTingling
+    EditSymWeakness
+    EditSymNote
+    SubmitEditSymptom
+    DeleteSymptom(i64)
     RemTitle
     RemKind
     RemMode
@@ -371,6 +423,17 @@ pub struct State {
     pub rec_pain_after: str
     pub rec_note: str
     pub rec_error: str
+    // Edición inline de una serie de hoy (0 = ninguna)
+    pub edit_record_id: i64
+    pub edit_rec_slug: str
+    pub edit_rec_set: str
+    pub edit_rec_reps: str
+    pub edit_rec_hold: str
+    pub edit_rec_mobility: str
+    pub edit_rec_pain_before: str
+    pub edit_rec_pain_after: str
+    pub edit_rec_note: str
+    pub edit_rec_error: str
     // Formulario de síntoma
     pub sym_pain: str
     pub sym_minutes: str
@@ -380,6 +443,16 @@ pub struct State {
     pub sym_weakness: bool
     pub sym_note: str
     pub sym_error: str
+    // Edici�n inline de un s�ntoma (0 = ninguno)
+    pub edit_symptom_id: i64
+    pub edit_sym_pain: str
+    pub edit_sym_minutes: str
+    pub edit_sym_swelling: str
+    pub edit_sym_task: str
+    pub edit_sym_tingling: bool
+    pub edit_sym_weakness: bool
+    pub edit_sym_note: str
+    pub edit_sym_error: str
     // Formulario de aviso
     pub rem_title: str
     pub rem_kind: str
@@ -445,6 +518,16 @@ pub fn initial_state() -> State {
         rec_pain_after: "0",
         rec_note: "",
         rec_error: "",
+        edit_record_id: 0i64,
+        edit_rec_slug: "",
+        edit_rec_set: "1",
+        edit_rec_reps: "",
+        edit_rec_hold: "",
+        edit_rec_mobility: "",
+        edit_rec_pain_before: "0",
+        edit_rec_pain_after: "0",
+        edit_rec_note: "",
+        edit_rec_error: "",
         sym_pain: "0",
         sym_minutes: "",
         sym_swelling: "",
@@ -453,6 +536,15 @@ pub fn initial_state() -> State {
         sym_weakness: false,
         sym_note: "",
         sym_error: "",
+        edit_symptom_id: 0i64,
+        edit_sym_pain: "0",
+        edit_sym_minutes: "",
+        edit_sym_swelling: "",
+        edit_sym_task: "rest",
+        edit_sym_tingling: false,
+        edit_sym_weakness: false,
+        edit_sym_note: "",
+        edit_sym_error: "",
         rem_title: "",
         rem_kind: "pause",
         rem_mode: "every",
@@ -764,6 +856,54 @@ pub fn parse_record_input(s: State) -> Result<RecordInput, str> {
     })
 }
 
+pub fn parse_edit_record_input(s: State) -> Result<RecordInput, str> {
+    if s.edit_rec_slug.is_empty() {
+        return .Err("Elige un ejercicio.")
+    }
+    let .Some(set_number) = parse_blank_zero(s.edit_rec_set) else {
+        return .Err("Número de serie inválido.")
+    }
+    if set_number == 0u64 {
+        return .Err("La serie empieza en 1.")
+    }
+    let .Some(reps) = parse_blank_zero(s.edit_rec_reps) else {
+        return .Err("Repeticiones inválidas.")
+    }
+    let .Some(hold) = parse_blank_zero(s.edit_rec_hold) else {
+        return .Err("Segundos inválidos.")
+    }
+    let mobility: Option<u16> = if s.edit_rec_mobility.trim().is_empty() {
+        .None
+    } else {
+        let .Some(deg) = parse_blank_zero(s.edit_rec_mobility) else {
+            return .Err("Grados de movilidad inválidos.")
+        }
+        if deg > 180u64 {
+            return .Err("Los grados de movilidad van de 0 a 180.")
+        }
+        .Some(deg.to_u16())
+    }
+    let .Some(pb) = parse_blank_zero(s.edit_rec_pain_before) else {
+        return .Err("Dolor antes inválido.")
+    }
+    let .Some(pa) = parse_blank_zero(s.edit_rec_pain_after) else {
+        return .Err("Dolor después inválido.")
+    }
+    if pb > 10u64 || pa > 10u64 {
+        return .Err("El dolor va de 0 a 10.")
+    }
+    .Ok(RecordInput {
+        exercise_slug: s.edit_rec_slug.clone(),
+        set_number,
+        reps,
+        hold_seconds: hold,
+        mobility_deg: mobility,
+        pain_before: pb.to_u8(),
+        pain_after: pa.to_u8(),
+        note: s.edit_rec_note.trim().clone(),
+    })
+}
+
 pub fn parse_symptom_input(s: State) -> Result<SymptomInput, str> {
     let .Some(pain) = parse_blank_zero(s.sym_pain) else {
         return .Err("Nivel de dolor inválido.")
@@ -793,6 +933,38 @@ pub fn parse_symptom_input(s: State) -> Result<SymptomInput, str> {
         tingling: s.sym_tingling,
         weakness: s.sym_weakness,
         note: s.sym_note.trim().clone(),
+    })
+}
+
+pub fn parse_edit_symptom_input(s: State) -> Result<SymptomInput, str> {
+    let .Some(pain) = parse_blank_zero(s.edit_sym_pain) else {
+        return .Err("Nivel de dolor inválido.")
+    }
+    if pain > 10u64 {
+        return .Err("El dolor va de 0 a 10.")
+    }
+    let .Some(minutes) = parse_blank_zero(s.edit_sym_minutes) else {
+        return .Err("Minutos inválidos.")
+    }
+    let swelling: Option<str> = if s.edit_sym_swelling.is_empty() {
+        .None
+    } else if s.edit_sym_swelling == "unchanged" || s.edit_sym_swelling == "more" || s.edit_sym_swelling == "less" {
+        .Some(s.edit_sym_swelling.clone())
+    } else {
+        return .Err("Cambio de hinchazón inválido.")
+    }
+    let task = s.edit_sym_task.clone()
+    if task != "keyboard" && task != "mouse" && task != "other" && task != "rest" {
+        return .Err("Tarea inválida.")
+    }
+    .Ok(SymptomInput {
+        pain_level: pain.to_u8(),
+        pain_minutes: minutes,
+        swelling,
+        task,
+        tingling: s.edit_sym_tingling,
+        weakness: s.edit_sym_weakness,
+        note: s.edit_sym_note.trim().clone(),
     })
 }
 
@@ -866,6 +1038,33 @@ pub fn record_body(session_id: i64, move input: RecordInput) -> str {
         mobility_deg: input.mobility_deg,
         pain_before: input.pain_before,
         pain_after: input.pain_after,
+        note: input.note,
+    })
+}
+
+pub fn update_record_body(id: i64, move input: RecordInput) -> str {
+    std.json.encode(UpdateRecordBody {
+        id,
+        exercise_slug: input.exercise_slug,
+        set_number: input.set_number,
+        reps: input.reps,
+        hold_seconds: input.hold_seconds,
+        mobility_deg: input.mobility_deg,
+        pain_before: input.pain_before,
+        pain_after: input.pain_after,
+        note: input.note,
+    })
+}
+
+pub fn update_symptom_body(id: i64, move input: SymptomInput) -> str {
+    std.json.encode(UpdateSymptomBody {
+        id,
+        pain_level: input.pain_level,
+        pain_minutes: input.pain_minutes,
+        swelling: input.swelling,
+        task: input.task,
+        tingling: input.tingling,
+        weakness: input.weakness,
         note: input.note,
     })
 }
@@ -982,6 +1181,15 @@ pub fn after_success(mut s: State, pending: Pending) {
             s.rec_error = ""
             s.rec_pain_before = s.rec_pain_after.clone()
         }
+        .RecordUpdate => {
+            s.edit_record_id = 0i64
+            s.edit_rec_error = ""
+            s.edit_rec_note = ""
+        }
+        .RecordDelete => {
+            s.edit_record_id = 0i64
+            s.edit_rec_error = ""
+        }
         .SymptomForm => {
             s.sym_pain = "0"
             s.sym_minutes = ""
@@ -991,6 +1199,15 @@ pub fn after_success(mut s: State, pending: Pending) {
             s.sym_weakness = false
             s.sym_note = ""
             s.sym_error = ""
+        }
+        .SymptomUpdate => {
+            s.edit_symptom_id = 0i64
+            s.edit_sym_error = ""
+            s.edit_sym_note = ""
+        }
+        .SymptomDelete => {
+            s.edit_symptom_id = 0i64
+            s.edit_sym_error = ""
         }
         .ReminderForm => {
             s.rem_title = ""
@@ -1143,6 +1360,72 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                 }
             }
         }
+        .EditRecord(id) => {
+            let idx = s.records.len()
+            for i in 0..s.records.len() {
+                if s.records[i].id == id {
+                    idx = i
+                }
+            }
+            if idx >= s.records.len() {
+                s.action_error = "Registro inexistente."
+            } else {
+                let r = s.records[idx]
+                s.edit_record_id = r.id
+                s.edit_rec_slug = r.exercise_slug.clone()
+                s.edit_rec_set = "${r.set_number}"
+                s.edit_rec_reps = "${r.reps}"
+                s.edit_rec_hold = "${r.hold_seconds}"
+                s.edit_rec_mobility = match r.mobility_deg {
+                    .Some(d) => "${d}"
+                    .None => ""
+                }
+                s.edit_rec_pain_before = "${r.pain_before}"
+                s.edit_rec_pain_after = "${r.pain_after}"
+                s.edit_rec_note = r.note.clone()
+                s.edit_rec_error = ""
+                s.edit_symptom_id = 0i64
+                s.edit_sym_error = ""
+            }
+        }
+        .CancelEditRecord => {
+            s.edit_record_id = 0i64
+            s.edit_rec_error = ""
+        }
+        .EditRecSlug => {
+            if has_exercise(s.exercises.view_of(), ev.value) {
+                s.edit_rec_slug = ev.value.clone()
+            }
+        }
+        .EditRecSet => s.edit_rec_set = ev.value.clone()
+        .EditRecReps => s.edit_rec_reps = ev.value.clone()
+        .EditRecHold => s.edit_rec_hold = ev.value.clone()
+        .EditRecMobility => s.edit_rec_mobility = ev.value.clone()
+        .EditRecPainBefore => s.edit_rec_pain_before = ev.value.clone()
+        .EditRecPainAfter => s.edit_rec_pain_after = ev.value.clone()
+        .EditRecNote => s.edit_rec_note = ev.value.clone()
+        .SubmitEditRecord => {
+            if s.edit_record_id <= 0i64 {
+                s.edit_rec_error = "No hay serie en edición."
+            } else {
+                match parse_edit_record_input(s) {
+                    .Err(e) => s.edit_rec_error = e
+                    .Ok(input) => {
+                        let id = s.edit_record_id
+                        let body = update_record_body(id, move input)
+                        if begin_request(mut s, mut cmds, .RecordUpdate, "Serie actualizada.") {
+                            s.edit_rec_error = ""
+                            post_json(mut cmds, s.req_id, "/api/records/update", body)
+                        }
+                    }
+                }
+            }
+        }
+        .DeleteRecord(id) => {
+            if begin_request(mut s, mut cmds, .RecordDelete, "Serie borrada.") {
+                post_json(mut cmds, s.req_id, "/api/records/delete", std.json.encode(IdBody { id }))
+            }
+        }
         .SymPain => s.sym_pain = ev.value.clone()
         .SymMinutes => s.sym_minutes = ev.value.clone()
         .SymSwelling => s.sym_swelling = ev.value.clone()
@@ -1160,6 +1443,66 @@ pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -
                         post_json(mut cmds, s.req_id, "/api/symptoms", body)
                     }
                 }
+            }
+        }
+        .EditSymptom(id) => {
+            let idx = s.symptoms.len()
+            for i in 0..s.symptoms.len() {
+                if s.symptoms[i].id == id {
+                    idx = i
+                }
+            }
+            if idx >= s.symptoms.len() {
+                s.action_error = "Síntoma inexistente."
+            } else {
+                let r = s.symptoms[idx]
+                s.edit_symptom_id = r.id
+                s.edit_sym_pain = "${r.pain_level}"
+                s.edit_sym_minutes = "${r.pain_minutes}"
+                s.edit_sym_swelling = match r.swelling {
+                    .Some(x) => x.clone()
+                    .None => ""
+                }
+                s.edit_sym_task = r.task.clone()
+                s.edit_sym_tingling = r.tingling
+                s.edit_sym_weakness = r.weakness
+                s.edit_sym_note = r.note.clone()
+                s.edit_sym_error = ""
+                s.edit_record_id = 0i64
+                s.edit_rec_error = ""
+            }
+        }
+        .CancelEditSymptom => {
+            s.edit_symptom_id = 0i64
+            s.edit_sym_error = ""
+        }
+        .EditSymPain => s.edit_sym_pain = ev.value.clone()
+        .EditSymMinutes => s.edit_sym_minutes = ev.value.clone()
+        .EditSymSwelling => s.edit_sym_swelling = ev.value.clone()
+        .EditSymTask => s.edit_sym_task = ev.value.clone()
+        .EditSymTingling => s.edit_sym_tingling = ev.value == "1"
+        .EditSymWeakness => s.edit_sym_weakness = ev.value == "1"
+        .EditSymNote => s.edit_sym_note = ev.value.clone()
+        .SubmitEditSymptom => {
+            if s.edit_symptom_id <= 0i64 {
+                s.edit_sym_error = "No hay síntoma en edición."
+            } else {
+                match parse_edit_symptom_input(s) {
+                    .Err(e) => s.edit_sym_error = e
+                    .Ok(input) => {
+                        let id = s.edit_symptom_id
+                        let body = update_symptom_body(id, move input)
+                        if begin_request(mut s, mut cmds, .SymptomUpdate, "Síntoma actualizado.") {
+                            s.edit_sym_error = ""
+                            post_json(mut cmds, s.req_id, "/api/symptoms/update", body)
+                        }
+                    }
+                }
+            }
+        }
+        .DeleteSymptom(id) => {
+            if begin_request(mut s, mut cmds, .SymptomDelete, "Síntoma borrado.") {
+                post_json(mut cmds, s.req_id, "/api/symptoms/delete", std.json.encode(IdBody { id }))
             }
         }
         .RemTitle => s.rem_title = ev.value.clone()
@@ -1345,7 +1688,9 @@ pub fn notify(mut s: State, ev: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool 
                 let message = error_message(reply.body, reply.status)
                 match s.pending {
                     .RecordForm => s.rec_error = message
+                    .RecordUpdate => s.edit_rec_error = message
                     .SymptomForm => s.sym_error = message
+                    .SymptomUpdate => s.edit_sym_error = message
                     .ReminderForm => s.rem_error = message
                     _ => s.action_error = message
                 }

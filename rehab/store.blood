@@ -179,3 +179,60 @@ priv fn set_reminder_enabled(id: i64, enabled: bool) -> Option<Reminder> needs {
 priv fn delete_reminder(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
     sql"DELETE FROM reminders WHERE id = $id".exec()? > 0
 }
+
+priv fn find_set_record(id: i64) -> Option<SetRecord> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, session_id, exercise_slug, set_number, reps, hold_seconds,
+            mobility_deg, pain_before, pain_after, recorded_at, note
+        FROM set_records WHERE id = $id
+    """.returning_opt<SetRecord>()?
+}
+
+priv fn update_set_record(r: SetRecord) -> Option<SetRecord> needs { sql.Db } fails { sql.Error, Error } {
+    validate_set_record(r)?
+    sql"""
+        UPDATE set_records SET
+            exercise_slug = ${r.exercise_slug},
+            set_number = ${r.set_number},
+            reps = ${r.reps},
+            hold_seconds = ${r.hold_seconds},
+            mobility_deg = ${r.mobility_deg},
+            pain_before = ${r.pain_before},
+            pain_after = ${r.pain_after},
+            note = ${r.note}
+        WHERE id = ${r.id}
+        RETURNING id, session_id, exercise_slug, set_number, reps, hold_seconds,
+            mobility_deg, pain_before, pain_after, recorded_at, note
+    """.returning_opt<SetRecord>()?
+}
+
+priv fn delete_set_record(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM set_records WHERE id = $id".exec()? > 0
+}
+
+priv fn find_symptom(id: i64) -> Option<SymptomEntry> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, recorded_at, pain_level, pain_minutes, swelling, task, tingling, weakness, note
+        FROM symptoms WHERE id = $id
+    """.returning_opt<SymptomEntry>()?
+}
+
+priv fn update_symptom(s: SymptomEntry) -> Option<SymptomEntry> needs { sql.Db } fails { sql.Error, Error } {
+    validate_symptom(s)?
+    sql"""
+        UPDATE symptoms SET
+            pain_level = ${s.pain_level},
+            pain_minutes = ${s.pain_minutes},
+            swelling = ${s.swelling},
+            task = ${s.task},
+            tingling = ${s.tingling},
+            weakness = ${s.weakness},
+            note = ${s.note}
+        WHERE id = ${s.id}
+        RETURNING id, recorded_at, pain_level, pain_minutes, swelling, task, tingling, weakness, note
+    """.returning_opt<SymptomEntry>()?
+}
+
+priv fn delete_symptom(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM symptoms WHERE id = $id".exec()? > 0
+}

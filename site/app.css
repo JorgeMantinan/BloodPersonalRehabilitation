@@ -355,6 +355,23 @@ body {
   color: var(--accent-dark);
 }
 
+.row__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.row__actions .btn {
+  min-height: 38px;
+  padding: 7px 12px;
+  font-size: 0.86rem;
+}
+
+.row--edit {
+  gap: 8px;
+}
+
 /* Estadísticas */
 .stats {
   display: grid;

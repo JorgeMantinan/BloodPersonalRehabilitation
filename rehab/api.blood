@@ -131,6 +131,19 @@ pub struct RecordSetReq {
     pub note: str = ""
 }
 
+@derive(std.Json, Eq, Show)
+pub struct UpdateRecordReq {
+    pub id: i64
+    pub exercise_slug: str
+    pub set_number: u64
+    pub reps: u64 = 0
+    pub hold_seconds: u64 = 0
+    pub mobility_deg: Option<u16> = .None
+    pub pain_before: u8 = 0
+    pub pain_after: u8 = 0
+    pub note: str = ""
+}
+
 @derive(std.Json, Copy, Eq, Show)
 pub struct FinishSessionReq {
     pub session_id: i64
@@ -138,6 +151,18 @@ pub struct FinishSessionReq {
 
 @derive(std.Json, Eq, Show)
 pub struct SymptomReq {
+    pub pain_level: u8
+    pub pain_minutes: u64 = 0
+    pub swelling: Option<str> = .None
+    pub task: str = "rest"
+    pub tingling: bool = false
+    pub weakness: bool = false
+    pub note: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UpdateSymptomReq {
+    pub id: i64
     pub pain_level: u8
     pub pain_minutes: u64 = 0
     pub swelling: Option<str> = .None
@@ -506,6 +531,40 @@ priv fn api_record_set(body: str) -> Result<OverviewDto, ApiError> needs { sql.D
     .Ok(ov)
 }
 
+priv fn api_update_record(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<UpdateRecordReq>(body)? }) else { return .Err(decode_failed()) }
+    edit_record(
+        req.id,
+        req.exercise_slug,
+        req.set_number,
+        req.reps,
+        req.hold_seconds,
+        req.mobility_deg,
+        req.pain_before,
+        req.pain_after,
+        req.note,
+    ) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+        sql.Error.UniqueViolation => return .Err(ApiError.BadRequest { message: "esa serie ya est� registrada" }),
+        sql.Error.ForeignKeyViolation => return .Err(ApiError.BadRequest { message: "ejercicio inexistente" }),
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_delete_record(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<IdReq>(body)? }) else { return .Err(decode_failed()) }
+    let removed = remove_record(req.id) catch {
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    if !removed {
+        return .Err(ApiError.NotFound { message: "registro inexistente" })
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
 priv fn api_finish_session(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
     let .Ok(req) = (try { std.json.decode<FinishSessionReq>(body)? }) else { return .Err(decode_failed()) }
     finish_session(req.session_id) catch {
@@ -533,6 +592,40 @@ priv fn api_log_symptom(body: str) -> Result<OverviewDto, ApiError> needs { sql.
     log_symptom(req.pain_level, req.pain_minutes, swelling, task, req.tingling, req.weakness, req.note) catch {
         Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
         _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_update_symptom(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<UpdateSymptomReq>(body)? }) else { return .Err(decode_failed()) }
+    let swelling: Option<Swelling> = match req.swelling {
+        .None => Option<Swelling>.None
+        .Some(code) => {
+            let parsed = swelling_from_code(code) catch {
+                Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+            }
+            Option.Some(parsed)
+        }
+    }
+    let task = task_from_code(req.task) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+    }
+    edit_symptom(req.id, req.pain_level, req.pain_minutes, swelling, task, req.tingling, req.weakness, req.note) catch {
+        Error.Invalid { field, reason } => return .Err(ApiError.BadRequest { message: "$field: $reason" }),
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    let ov = overview() catch { _ => return .Err(server_failed()) }
+    .Ok(ov)
+}
+
+priv fn api_delete_symptom(body: str) -> Result<OverviewDto, ApiError> needs { sql.Db, std.sys.Clock } {
+    let .Ok(req) = (try { std.json.decode<IdReq>(body)? }) else { return .Err(decode_failed()) }
+    let removed = remove_symptom(req.id) catch {
+        _ => return .Err(ApiError.Server { message: "error de base de datos" }),
+    }
+    if !removed {
+        return .Err(ApiError.NotFound { message: "síntoma inexistente" })
     }
     let ov = overview() catch { _ => return .Err(server_failed()) }
     .Ok(ov)
@@ -681,10 +774,18 @@ pub fn api_route(method: str, path: str, body: str) -> ApiReply needs { sql.Db, 
         api_start_session(body)
     } else if method == "POST" && path == "/api/records" {
         api_record_set(body)
+    } else if method == "POST" && path == "/api/records/update" {
+        api_update_record(body)
+    } else if method == "POST" && path == "/api/records/delete" {
+        api_delete_record(body)
     } else if method == "POST" && path == "/api/session/finish" {
         api_finish_session(body)
     } else if method == "POST" && path == "/api/symptoms" {
         api_log_symptom(body)
+    } else if method == "POST" && path == "/api/symptoms/update" {
+        api_update_symptom(body)
+    } else if method == "POST" && path == "/api/symptoms/delete" {
+        api_delete_symptom(body)
     } else if method == "POST" && path == "/api/reminders" {
         api_add_reminder(body)
     } else if method == "POST" && path == "/api/reminders/toggle" {

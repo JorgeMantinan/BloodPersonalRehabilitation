@@ -500,6 +500,89 @@ test "ui: tracker de bugs (cargar, alta, estado, enlace y borrar)" {
     let _ = notify(mut s, web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: "{\"bugs\":[]}" }), mut cmds)
     assert !s.busy && s.bugs.is_empty() && s.flash == "Candidato borrado."
 }
+test "ui: editar y borrar series y síntomas (estado, peticiones y render)" {
+    let s = load_state(OVERVIEW_WITH_SESSION)
+    let cmds = web.Cmds.new<Msg>()
+    // Cargar una serie en edición.
+    let _ = on(mut s, .EditRecord(1i64), web.Event.empty(), mut cmds)
+    assert s.edit_record_id == 1i64 && s.edit_rec_slug == "respiracion" && s.edit_rec_set == "1"
+    assert s.edit_rec_hold == "90" && s.edit_rec_mobility == "" && s.edit_rec_pain_before == "2"
+    assert s.edit_rec_pain_after == "1" && s.edit_rec_note == "cómodo"
+    // Validación y edición de campos.
+    assert parse_edit_record_input(State { edit_rec_set: "0", ..s.clone() }) is .Err { .. }
+    let _ = on(mut s, .EditRecSet, web.Event.text(web.EVENT_INPUT, "2"), mut cmds)
+    let _ = on(mut s, .EditRecMobility, web.Event.text(web.EVENT_INPUT, "45"), mut cmds)
+    let _ = on(mut s, .EditRecNote, web.Event.text(web.EVENT_INPUT, "corregido"), mut cmds)
+    let .Ok(inp) = parse_edit_record_input(s) else { assert false; return }
+    assert inp.exercise_slug == "respiracion" && inp.set_number == 2u64 && inp.mobility_deg == .Some(45) && inp.note == "corregido"
+    assert update_record_body(1i64, move inp).contains("\"id\":1")
+    // Enviar: POST /api/records/update y error 400 en edit_rec_error.
+    let _ = on(mut s, .SubmitEditRecord, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .RecordUpdate && cmds.host.len() == 1u64
+    let err = web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 400u32, body: "{\"error\":\"esa serie ya está registrada\"}" })
+    let _ = notify(mut s, err, mut cmds)
+    assert !s.busy && s.edit_rec_error.contains("serie") && s.edit_record_id == 1i64
+    let _ = on(mut s, .SubmitEditRecord, web.Event.empty(), mut cmds)
+    let ok = web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: OVERVIEW_WITH_SESSION.clone() })
+    let _ = notify(mut s, ok, mut cmds)
+    assert !s.busy && s.edit_record_id == 0i64 && s.edit_rec_error == "" && s.flash == "Serie actualizada."
+    // Cancelar y borrar serie.
+    let _ = on(mut s, .EditRecord(1i64), web.Event.empty(), mut cmds)
+    let _ = on(mut s, .CancelEditRecord, web.Event.empty(), mut cmds)
+    assert s.edit_record_id == 0i64
+    let _ = on(mut s, .DeleteRecord(1i64), web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .RecordDelete
+    let del_ok = web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: OVERVIEW_WITH_SESSION.clone() })
+    let _ = notify(mut s, del_ok, mut cmds)
+    assert !s.busy && s.flash == "Serie borrada." && s.edit_record_id == 0i64
+
+    // Síntomas: cargar, validar, actualizar y borrar.
+    let _ = on(mut s, .EditSymptom(1i64), web.Event.empty(), mut cmds)
+    assert s.edit_symptom_id == 1i64 && s.edit_sym_pain == "5" && s.edit_sym_minutes == "90"
+    assert s.edit_sym_swelling == "more" && s.edit_sym_task == "mouse" && s.edit_sym_tingling && !s.edit_sym_weakness
+    assert s.edit_sym_note == "tras el ratón"
+    assert parse_edit_symptom_input(State { edit_sym_pain: "11", ..s.clone() }) is .Err { .. }
+    let _ = on(mut s, .EditSymPain, web.Event.text(web.EVENT_INPUT, "2"), mut cmds)
+    let _ = on(mut s, .EditSymTask, web.Event.text(web.EVENT_CHANGE, "rest"), mut cmds)
+    let _ = on(mut s, .EditSymWeakness, web.Event.text(web.EVENT_CHANGE, "1"), mut cmds)
+    let .Ok(sinp) = parse_edit_symptom_input(s) else { assert false; return }
+    assert sinp.pain_level == 2 && sinp.task == "rest" && sinp.weakness && update_symptom_body(1i64, move sinp).contains("\"id\":1")
+    let _ = on(mut s, .SubmitEditSymptom, web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .SymptomUpdate
+    let serr = web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 400u32, body: "{\"error\":\"pain_level: fuera de 0..=10\"}" })
+    let _ = notify(mut s, serr, mut cmds)
+    assert !s.busy && s.edit_sym_error.contains("pain_level") && s.edit_symptom_id == 1i64
+    let _ = on(mut s, .SubmitEditSymptom, web.Event.empty(), mut cmds)
+    let sok = web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: OVERVIEW_WITH_SESSION.clone() })
+    let _ = notify(mut s, sok, mut cmds)
+    assert !s.busy && s.edit_symptom_id == 0i64 && s.flash == "Síntoma actualizado."
+    let _ = on(mut s, .DeleteSymptom(1i64), web.Event.empty(), mut cmds)
+    assert s.busy && s.pending == .SymptomDelete
+    let sdok = web.HostEvent.FetchOk(s.req_id, web.FetchReply { status: 200u32, body: OVERVIEW_WITH_SESSION.clone() })
+    let _ = notify(mut s, sdok, mut cmds)
+    assert !s.busy && s.flash == "Síntoma borrado."
+
+    // Render en modo edición: botones y formularios presentes.
+    let sdraw = load_state(OVERVIEW_WITH_SESSION)
+    let cmds2 = web.Cmds.new<Msg>()
+    let _ = on(mut sdraw, .EditRecord(1i64), web.Event.empty(), mut cmds2)
+    let v = web.View.new<Msg>()
+    draw(sdraw, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("Editar serie") && html.contains("Guardar cambios") && html.contains("Cancelar")
+    let sdraw2 = load_state(OVERVIEW_WITH_SESSION)
+    let cmds3 = web.Cmds.new<Msg>()
+    let _ = on(mut sdraw2, .EditSymptom(1i64), web.Event.empty(), mut cmds3)
+    let v2 = web.View.new<Msg>()
+    draw(sdraw2, mut v2)
+    let html2 = v2.render_html(.Static)
+    assert html2.contains("Editar síntoma") && html2.contains("Guardar cambios")
+    let v3 = web.View.new<Msg>()
+    draw(load_state(OVERVIEW_WITH_SESSION), mut v3)
+    let html3 = v3.render_html(.Static)
+    assert html3.contains("Borrar") && html3.contains("Editar")
+}
+
 test "ui: URL de API con base configurable (Amplify/Tailscale)" {
     assert api_url_with("", "/api/health") == "/api/health"
     assert api_url_with("https://desktop.example.ts.net", "/api/health") == "https://desktop.example.ts.net/api/health"

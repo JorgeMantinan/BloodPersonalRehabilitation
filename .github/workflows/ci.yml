@@ -17,7 +17,7 @@ concurrency:
 jobs:
   blood-linux:
     name: Blood check/lint/test + builds
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,6 +34,7 @@ jobs:
           blood build rehab_ui.root -o webapp/target/app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
           blood build rehab_site.main -o site/target/rehab-site
           ./site/target/rehab-site site/dist
+          python3 scripts/check_csp_hashes.py site/dist/index.html
           blood build rehab.main -o rehab/target/rehab-server
       - name: Smoke test server + HTTP hardening
         run: |

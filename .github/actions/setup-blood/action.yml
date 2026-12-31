@@ -1,12 +1,32 @@
 name: Setup Blood 0.0.28
-description: Instala el compilador Blood fijado (0.0.28) y el toolchain C/wasm para CI
+description: Instala el compilador Blood fijado (0.0.28) verificando SHA-256 y el toolchain C/wasm para CI
 runs:
   using: composite
   steps:
-    - name: Install Blood 0.0.28
+    - name: Install Blood 0.0.28 from verified release archive
       shell: bash
+      env:
+        BLOOD_VERSION: "0.0.28"
+        BLOOD_ASSET: "blood-0.0.28-linux-x86_64.tar.gz"
+        BLOOD_SHA256: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
       run: |
-        curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
+        set -euo pipefail
+        base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fsSL --retry 3 --retry-delay 2 "$base/$BLOOD_ASSET" -o "$tmp/$BLOOD_ASSET"
+        printf '%s  %s\n' "$BLOOD_SHA256" "$tmp/$BLOOD_ASSET" | sha256sum -c -
+        install_dir="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+        mkdir -p "$install_dir" "$HOME/.blood/bin"
+        tar -xzf "$tmp/$BLOOD_ASSET" -C "$install_dir"
+        test -x "$install_dir/blood"
+        test -d "$install_dir/std-store"
+        "$install_dir/blood" --version
+        ln -sfn "toolchains/v${BLOOD_VERSION}" "$HOME/.blood/default"
+        ln -sfn "../default/blood" "$HOME/.blood/bin/blood"
+        if [ -x "$install_dir/blood-dev" ]; then
+          ln -sfn "../default/blood-dev" "$HOME/.blood/bin/blood-dev"
+        fi
         echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
     - name: Install Clang and wasm-ld
       shell: bash
