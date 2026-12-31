@@ -233,6 +233,19 @@ powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 restore -File dat
 
 La restauración hace antes un backup de seguridad del destino en `data/backups/pre-restore-*.db`, escribe de forma atómica y vuelve a verificar la integridad. Verificado en local con Rehab parado: backup real de `data/rehab.db` (un solo fichero), `verify`, `restore` a una ruta temporal sin dejar sidecars, `verify`, arranque del servidor con la BD restaurada, y fallo rápido y limpio si se intenta con el servidor en marcha.
 
+**Backup automático diario (gratis, local):**
+
+```powershell
+# Crea la tarea "Rehab Backup" a las 03:00; para Rehab si está activo, copia, rota (30) y lo rearranca.
+powershell -ExecutionPolicy Bypass -File scripts\install-backup-task.ps1 -Time 03:00 -Keep 30
+# Opcional: copiar el último backup a una unidad USB/carpeta externa (sin cifrar; usa un medio cifrado)
+powershell -ExecutionPolicy Bypass -File scripts\install-backup-task.ps1 -MirrorDir E:\RehabBackups
+# Desinstalar la tarea
+powershell -ExecutionPolicy Bypass -File scripts\install-backup-task.ps1 -Uninstall
+```
+
+El script `scripts\backup-auto.ps1` deja log en `data\backups\backup.log` y solo rearranca Rehab si estaba activo. Si el PC está apagado a esa hora, Windows la ejecuta cuando pueda (`StartWhenAvailable`).
+
 ## Notas
 
 - Blood y blood-web son **pre-alpha**; versiones fijadas: Blood `0.0.28`, blood-web `3f1b2592` (`package.lock`), `sql`/`sql.sqlite`/`tls` de `v0.0.28`.

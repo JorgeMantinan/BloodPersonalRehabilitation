@@ -73,4 +73,5 @@ El hosting estático prebuilt de Amplify Gen 3 no permite cabeceras de respuesta
 - Backup manual: `powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 backup` (escribe en `data/backups/`, ignorado por git, en un único `.db` sin sidecars).
 - Verificar: `... backup-db.ps1 verify -File data\backups\rehab-....db`.
 - Restaurar: parar Rehab, `... backup-db.ps1 restore -File BACKUP -Force`; el script guarda un `pre-restore-*.db`, restaura con la API de SQLite y verifica integridad.
-- Se puede programar el backup con el Programador de tareas de Windows (parando/arrancando Rehab o como tarea que use una copia consistente); no hay copia fuera del PC: si se quiere off-site, copia `data/backups/` a un medio cifrado, nunca al repo.
+- Backup automático: `powershell -ExecutionPolicy Bypass -File scripts\install-backup-task.ps1 [-Time 03:00] [-Keep 30] [-MirrorDir E:\RehabBackups]` crea la tarea diaria `Rehab Backup` (Programador de tareas). `backup-auto.ps1` para Rehab si estaba activo, ejecuta el backup, rota los antiguos, copia opcionalmente a `MirrorDir` y vuelve a arrancar Rehab; log en `data/backups/backup.log`. `-Uninstall` borra la tarea.
+- No hay copia en la nube (para no añadir coste): si se quiere off-site, usa una unidad USB/medio cifrado con `-MirrorDir` o copia manual cifrada; nunca al repo.
