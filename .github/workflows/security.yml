@@ -19,7 +19,7 @@ concurrency:
 jobs:
   secrets:
     name: Secret scanning (Gitleaks)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,7 +32,7 @@ jobs:
 
   codeql:
     name: SAST (CodeQL ${{ matrix.language }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       actions: read
@@ -57,7 +57,7 @@ jobs:
 
   sast-sca:
     name: SAST (Semgrep/PSA) + SCA + SBOM + Trivy fs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
@@ -69,7 +69,7 @@ jobs:
       - name: Semgrep (Docker, SARIF)
         run: |
           docker run --rm -v "$PWD:/src:rw" -w /src semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402 \
-            semgrep scan --config p/security-audit --config p/secrets \
+            semgrep scan --config p/security-audit --config p/secrets --config .semgrep/blood-rules.yml \
             --exclude site/vendor --exclude site/dist-amplify --exclude .git \
             --sarif --output semgrep.sarif --error .
         continue-on-error: false

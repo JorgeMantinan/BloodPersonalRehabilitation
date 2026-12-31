@@ -377,8 +377,9 @@ pub fn render_response(resp: HttpResponse, include_body: bool) -> Vec<u8> {
     out.push_str(resp.cache_control)
     out.push_str("\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY")
     out.push_str("\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()")
-    // CSP para la SPA local: solo recursos propios; el runtime de blood-web inyecta un script y un estilo inline y el WASM necesita wasm-unsafe-eval.
-    out.push_str("\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'")
+    out.push_str("\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nCross-Origin-Resource-Policy: same-origin")
+    // CSP para la SPA local: solo recursos propios; los dos bloques inline que genera blood-web van por hash (scripts/check_csp_hashes.py) y el WASM necesita wasm-unsafe-eval.
+    out.push_str("\r\nContent-Security-Policy: default-src 'self'; script-src 'self' 'sha256-xTExX3kN9QCuMAIE1+TaalYnS0r1emcSHgX8d2/1B1A=' 'wasm-unsafe-eval'; style-src 'self' 'sha256-SREix9zPMZHrSuo8zRSjb672r1gsHIh96MJuaZq6iJo='; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'")
     if !resp.cors_origin.is_empty() {
         out.push_str("\r\nAccess-Control-Allow-Origin: ")
         out.push_str(resp.cors_origin)

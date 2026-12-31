@@ -3,24 +3,8 @@
 on:
   push:
     branches: [main]
-    paths:
-      - "Dockerfile"
-      - "docker/**"
-      - "site/**"
-      - "webapp/**"
-      - "rehab/**"
-      - "scripts/build-amplify.ps1"
-      - ".github/workflows/container.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "Dockerfile"
-      - "docker/**"
-      - "site/**"
-      - "webapp/**"
-      - "rehab/**"
-      - "scripts/build-amplify.ps1"
-      - ".github/workflows/container.yml"
   workflow_dispatch:
 
 permissions:
@@ -34,7 +18,7 @@ concurrency:
 jobs:
   build-scan:
     name: Build image + Trivy image scan + SBOM
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +38,7 @@ jobs:
           blood build rehab_ui.root -o webapp/target/app.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
           blood build rehab_site.main -o site/target/rehab-site
           ./site/target/rehab-site site/dist-amplify
+          python3 scripts/check_csp_hashes.py site/dist-amplify/index.html
           git checkout -- webapp/config.blood
 
       - name: Build container image
@@ -74,6 +59,11 @@ jobs:
           grep -qi '^x-content-type-options: nosniff' /tmp/rehab-headers.txt
           grep -qi '^referrer-policy: no-referrer' /tmp/rehab-headers.txt
           grep -qi '^x-frame-options: DENY' /tmp/rehab-headers.txt
+          grep -qi '^cross-origin-opener-policy: same-origin' /tmp/rehab-headers.txt
+          grep -qi '^cross-origin-embedder-policy: require-corp' /tmp/rehab-headers.txt
+          grep -qi '^cross-origin-resource-policy: same-origin' /tmp/rehab-headers.txt
+          grep -qi "content-security-policy:.*sha256-" /tmp/rehab-headers.txt
+          if grep -qi "content-security-policy:.*unsafe-inline" /tmp/rehab-headers.txt; then exit 1; fi
 
       - name: Trivy image scan (HIGH/CRITICAL fixed)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

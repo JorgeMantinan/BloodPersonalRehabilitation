@@ -1,0 +1,57 @@
+rules:
+  - id: blood-no-std-unsafe
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Prohibido std.Unsafe en este proyecto: la app debe seguir siendo Blood seguro
+      sin bloques unsafe. Busca una alternativa en std o justifica una excepción revisada.
+    pattern-regex: '\bstd\.Unsafe\b'
+    paths:
+      include:
+        - "*.blood"
+        - "**/*.blood"
+    metadata:
+      category: security
+      technology: [blood]
+      confidence: HIGH
+      owasp: "A06:2021 - Vulnerable and Outdated Components"
+
+  - id: blood-cors-wildcard
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      No permitas Access-Control-Allow-Origin con comodín. El servidor debe emitir
+      un único origen permitido (cors_origin validado con clean_cors_origin).
+    pattern-regex: 'Access-Control-Allow-Origin:[^\r\n"\\]*\*'
+    paths:
+      include:
+        - "*.blood"
+        - "**/*.blood"
+    metadata:
+      category: security
+      technology: [blood]
+      confidence: HIGH
+      owasp: "A05:2021 - Security Misconfiguration"
+
+  - id: blood-hardcoded-private-key
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Clave privada hardcodeada en el repositorio. Usa ajustes/BD local (data/, ignorado)
+      o variables de entorno; nunca la subas a git.
+    pattern-regex: '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
+    paths:
+      include:
+        - "*.blood"
+        - "**/*.blood"
+        - "*.py"
+        - "*.ps1"
+        - "*.js"
+        - "*.json"
+        - "*.yml"
+        - "*.yaml"
+    metadata:
+      category: security
+      technology: [blood]
+      confidence: HIGH
+      owasp: "A02:2021 - Cryptographic Failures"
