@@ -6,7 +6,7 @@ El pipeline vive en `.github/workflows/` (`ci.yml`, `security.yml`, `container.y
 
 - `release.yml` se dispara con tags `v*` o manualmente (`gh workflow run release.yml -f version=v0.1.0`). Construye el tar `rehab-vX.Y.Z-linux-x86_64.tar.gz` (sitio estático + servidor Linux + docs) y `sbom-blood.cdx.json`, publica la imagen `ghcr.io/jorgemantinan/bloodpersonalrehabilitation:vX.Y.Z` y `:latest`, firma los blobs con cosign keyless (`.sigstore.json`), genera atestaciones de procedencia y crea el GitHub Release con `CHANGELOG.md`.
 - Las releases están configuradas como **inmutables** en GitHub (`repos/.../immutable-releases`) además de firmadas, para que Scorecard `Signed-Releases` y `Packaging` puedan verificarlas.
-- `CII-Best-Practices`: el repo incluye `.bestpractices.json` y `docs/CII_BEST_PRACTICES.md`; el registro en `bestpractices.dev` requiere login del maintainer y confirmar propuestas.
+- `CII-Best-Practices`: proyecto registrado en `bestpractices.dev` con ID **19111** y badge **Passing** (61/61 criterios); badge en el README y evidencias en `docs/CII_BEST_PRACTICES.md`. Mantener `.bestpractices.json` sincronizado con el repo.
 
 ## Actualizar Blood
 

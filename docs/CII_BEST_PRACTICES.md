@@ -12,28 +12,24 @@ The project is already registered at bestpractices.dev as **ID 19111**:
   it contains no secrets or health data — the API stays on the private tailnet).
 - Repository URL (auto-linked by the site and used by Scorecard):
   <https://github.com/JorgeMantinan/BloodPersonalRehabilitation>.
-- Current badge level: `in_progress`. The form was saved before the criteria
-  were answered, so `badge_percentage_0` is 0 until the maintainer completes the
-  Passing edit page.
+- Current badge level: **Passing** (`badge_percentage_0 = 100`, 61/61 criteria
+  Met). The maintainer reviewed and saved the automation proposals generated
+  from `.bestpractices.json` on 2026-12-31.
+- Badge: <https://www.bestpractices.dev/projects/19111> — already linked from
+  `README.md` and `README.en.md`:
 
-## Complete the Passing badge (maintainer action)
+  ```markdown
+  [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19111/badge)](https://www.bestpractices.dev/projects/19111)
+  ```
 
-1. Sign in at <https://www.bestpractices.dev> with the GitHub account
-   `JorgeMantinan` (OAuth).
-2. Open the Passing edit page for project 19111:
-   <https://www.bestpractices.dev/en/projects/19111/passing/edit>. On the first
-   edit the site runs automation and reads `.bestpractices.json` from this
-   repository as proposed answers. Review each proposal, adjust anything needed
-   and save.
-3. Once the site reports **Passing**, copy the badge number and add it to
-   `README.md` (only after the project exists on bestpractices.dev):
+## Maintenance
 
-   ```markdown
-   [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/ID/badge)](https://www.bestpractices.dev/projects/ID)
-   ```
-
-4. Re-run the Scorecard workflow (`gh workflow run scorecard.yml`) so
-   `CII-Best-Practices` changes from 0 to 5 (Passing) or 7 (Silver) / 10 (Gold).
+- Keep `.bestpractices.json` and the repository policies in sync; re-run the
+  Scorecard workflow (`gh workflow run scorecard.yml`) after edits so
+  `CII-Best-Practices` reflects the current badge (Passing = 5, Silver = 7,
+  Gold = 10).
+- Silver/Gold criteria are intentionally not claimed yet (multi-maintainer
+  governance, bus factor, independent security review, etc.).
 
 ## Evidence included in the repository
 
