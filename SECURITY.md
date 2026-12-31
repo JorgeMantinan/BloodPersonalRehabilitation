@@ -1,6 +1,13 @@
-# Seguridad
+# Política de seguridad
 
-- **No abras issues públicos con vulnerabilidades**: usa [GitHub Security Advisories](../../security/advisories/new) para reportar de forma privada.
+## Reporting a Vulnerability
+
+Para reportar una vulnerabilidad de forma privada, abre un **GitHub Security Advisory** en este repositorio:
+
+https://github.com/JorgeMantinan/BloodPersonalRehabilitation/security/advisories/new
+
+No abras issues públicos con detalles de vulnerabilidades. Incluye, si puedes: versión/commit afectado, pasos de reproducción, impacto y una prueba de concepto mínima.
+
 - **Versiones soportadas:** `main` (repositorio personal; sin versiones publicadas).
 - **Secretos:** no subas claves, tokens ni `data/` (documentos de salud, `rehab.db` con la clave VAPID). El repo usa secret scanning + push protection de GitHub.
 - **Despliegue:** la API local no tiene login de usuario; está pensada para LAN/tailnet de confianza. No uses `tailscale funnel` ni expongas el puerto 8090 a Internet.
