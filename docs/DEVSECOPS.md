@@ -63,7 +63,8 @@ El hosting estático prebuilt de Amplify Gen 3 no permite cabeceras de respuesta
 
 ## Copias de seguridad
 
-- Backup manual: `powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 backup` (escribe en `data/backups/`, ignorado por git).
+- **Para Rehab antes de backup/restore:** el servidor Blood mantiene la BD bloqueada mientras corre; el script falla en ~2 s con un aviso claro si no está parado. Doble clic en el icono Rehab para pararlo, haz la copia y vuelve a activarlo.
+- Backup manual: `powershell -ExecutionPolicy Bypass -File scripts\backup-db.ps1 backup` (escribe en `data/backups/`, ignorado por git, en un único `.db` sin sidecars).
 - Verificar: `... backup-db.ps1 verify -File data\backups\rehab-....db`.
-- Restaurar: parar Rehab, `... backup-db.ps1 restore -File BACKUP -Force`; el script guarda un `pre-restore-*.db` y verifica integridad.
-- Se puede programar el backup con el Programador de tareas de Windows; no hay copia fuera del PC: si se quiere off-site, copia `data/backups/` a un medio cifrado, nunca al repo.
+- Restaurar: parar Rehab, `... backup-db.ps1 restore -File BACKUP -Force`; el script guarda un `pre-restore-*.db`, restaura con la API de SQLite y verifica integridad.
+- Se puede programar el backup con el Programador de tareas de Windows (parando/arrancando Rehab o como tarea que use una copia consistente); no hay copia fuera del PC: si se quiere off-site, copia `data/backups/` a un medio cifrado, nunca al repo.
