@@ -1,5 +1,7 @@
 # BloodPersonalRehabilitation
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19111/badge)](https://www.bestpractices.dev/projects/19111)
+
 Personal rehabilitation tracker for cervical C6, shoulder and hand recovery,
 written entirely in [Blood](https://blood-lang.org). The main user-facing
 documentation is in Spanish in [README.md](README.md); this page summarizes the
