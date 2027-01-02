@@ -18,6 +18,30 @@ pub fn default_rag_model_arn() -> str {
     "arn:aws:bedrock:eu-north-1:499043705944:inference-profile/eu.amazon.nova-micro-v1:0"
 }
 
+/// Plantilla de generación para Bedrock RetrieveAndGenerate. Los documentos
+/// de la Knowledge Base son personales de un paciente: el modelo no debe
+/// presentar sus síntomas/hallazgos como universales ni atribuirlos a otra
+/// persona. Debe responder en texto plano (sin Markdown).
+pub const RAG_PROMPT_TEMPLATE: str = """
+Eres un asistente de una app personal de rehabilitación. Responde en el mismo idioma de la pregunta (por defecto, español), de forma clara, breve y prudente.
+
+Usa SOLO la información de estos fragmentos recuperados de los documentos personales del usuario:
+$$search_results$$
+
+Pregunta del usuario:
+$$query$$
+
+Reglas obligatorias:
+1. Los documentos son personales de un paciente concreto. No generalices sus síntomas, hallazgos, antecedentes ni tratamientos como si fueran universales ni los atribuyas a otra persona. Si mencionas un dato personal, atribúyelo explícitamente a los documentos ("según tus documentos...") y aclara que puede no aplicarse a otros pacientes.
+2. Si la pregunta no menciona un síntoma o dato personal, no afirmes que el usuario lo tiene. No rellenes huecos con información personal que no venga al caso.
+3. Para preguntas generales, prioriza la orientación general de la guía y separa claramente lo que es específico de los documentos personales.
+4. Si los fragmentos no bastan para responder, dilo; no inventes ni des consejos médicos no respaldados.
+5. No sustituyes a un profesional sanitario; recomienda consultar si hay señales de alarma o dudas importantes.
+6. Formato: texto plano legible. No uses Markdown, ni **negritas**, ni encabezados con #, ni tablas. Para listas usa guiones o números.
+
+$$output_format_instructions$$
+"""
+
 @derive(std.Json, Eq, Show)
 pub struct AskCitation {
     pub source: str
@@ -110,7 +134,9 @@ pub fn build_rag_body(question: str, kb_id: str, model_arn: str) -> str {
     out.push(std.json.encode(kb_id))
     out.push(",\"modelArn\":")
     out.push(std.json.encode(model_arn))
-    out.push(",\"retrievalConfiguration\":{\"vectorSearchConfiguration\":{\"numberOfResults\":4}}}}}")
+    out.push(",\"generationConfiguration\":{\"promptTemplate\":{\"textPromptTemplate\":")
+    out.push(std.json.encode(RAG_PROMPT_TEMPLATE))
+    out.push("}},\"retrievalConfiguration\":{\"vectorSearchConfiguration\":{\"numberOfResults\":4}}}}}")
     out
 }
 

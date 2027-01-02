@@ -41,6 +41,9 @@ test "rag: cuerpo de la petición, nombres de fichero y extractos" {
     assert body.contains("\"modelArn\":\"arn:modelo\"")
     assert body.contains("\"type\":\"KNOWLEDGE_BASE\"")
     assert body.contains("\"numberOfResults\":4")
+    assert body.contains("\"generationConfiguration\":{\"promptTemplate\":{\"textPromptTemplate\":")
+    assert body.contains("$$search_results$$") && body.contains("$$query$$") && body.contains("$$output_format_instructions$$")
+    assert body.contains("documentos personales") && body.contains("No uses Markdown")
     assert body.ends_with("}}}}")
 
     assert file_name_of("s3://bucket/guias/guia.pdf") == "guia.pdf"

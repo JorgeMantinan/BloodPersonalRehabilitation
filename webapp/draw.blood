@@ -881,11 +881,65 @@ priv fn draw_reminders(s: State, mut v: web.View<Msg>) {
 
 // --- Preguntar (RAG sobre los documentos, Fase 4) ---
 
+priv fn draw_answer_inline(text: str, mut v: web.View<Msg>) {
+    let rest = text.clone()
+    let bold = false
+    while !rest.is_empty() {
+        let found = try { rest.find("**")? }
+        match found {
+            .Ok(pos) => {
+                if pos > 0u64 {
+                    let part = rest[0..pos].clone()
+                    if bold {
+                        v.strong { v => v.text(part) }
+                    } else {
+                        v.text(part)
+                    }
+                }
+                rest = rest[pos + 2u64..].clone()
+                bold = !bold
+            }
+            .Err(_) => {
+                if bold {
+                    v.strong { v => v.text(rest.clone()) }
+                } else {
+                    v.text(rest.clone())
+                }
+                rest = ""
+            }
+        }
+    }
+}
+
+priv fn draw_answer_line(raw: str, mut v: web.View<Msg>) {
+    let clean = raw.trim().clone()
+    while clean.starts_with("#") {
+        clean = clean[1u64..].trim().clone()
+    }
+    if clean.is_empty() {
+        return
+    }
+    let bullet = clean.starts_with("- ") || clean.starts_with("* ")
+    let body = if bullet { clean[2u64..].clone() } else { clean.clone() }
+    v.p { v =>
+        if bullet {
+            v.text("• ")
+        }
+        draw_answer_inline(body, mut v)
+    }
+}
+
+priv fn draw_answer(text: str, mut v: web.View<Msg>) {
+    for line in text.lines() {
+        draw_answer_line(line, mut v)
+    }
+}
+
 priv fn draw_ask(s: State, mut v: web.View<Msg>) {
     v.div { v =>
         v.class("section-head")
         v.h2 { v => v.text("Preguntar a tus documentos") }
-        v.p { v => v.class("muted small"); v.text("Respuestas con citas de tu guía y tus notas, vía Amazon Bedrock (Knowledge Base + Nova). Solo para consultar; no sustituye a tu profesional sanitario.") }
+        v.p { v => v.class("muted small"); v.text("Respuestas con citas de tu guía y tus notas, vía Amazon Bedrock (Knowledge Base + Nova). Solo para consultar; no sustituye a tu profesional sanitario. Se basan en tus documentos personales: si compartes la app con otra persona, no uses esta base documental.") }
     }
     v.section { v =>
         v.class("card")
@@ -909,7 +963,10 @@ priv fn draw_ask(s: State, mut v: web.View<Msg>) {
         v.section { v =>
             v.class("card")
             v.h2 { v => v.text("Respuesta") }
-            v.div { v => v.class("answer"); v.text(s.ask_answer) }
+            v.div { v =>
+                v.class("answer")
+                draw_answer(s.ask_answer.clone(), mut v)
+            }
             if !s.ask_citations.is_empty() {
                 v.h3 { v => v.text("Citas") }
                 v.ul { v =>

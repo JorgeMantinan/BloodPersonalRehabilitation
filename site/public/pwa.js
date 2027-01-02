@@ -3,6 +3,12 @@
 // convierte en notificación del sistema (si hay permiso), vibración y pitido.
 const SW = "serviceWorker" in navigator;
 
+function trText(text) {
+  return window.__rehabI18n && typeof window.__rehabI18n.translate === "function"
+    ? window.__rehabI18n.translate(text)
+    : text;
+}
+
 if (SW) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("/sw.js").catch(() => {
@@ -12,10 +18,11 @@ if (SW) {
 }
 
 function setNotifyStatus(text) {
+  const out = trText(text);
   document.querySelectorAll("[data-rehab-notify-status]").forEach((el) => {
     // Sin la guarda, escribir textContent dispara otra vez el MutationObserver
     // y la pestaña Avisos entra en un bucle infinito que congela la app.
-    if (el.textContent !== text) el.textContent = text;
+    if (el.textContent !== out) el.textContent = out;
   });
 }
 
@@ -128,14 +135,16 @@ let pushState = "Push: comprobando…";
 
 function setPushStatus(text) {
   pushState = text;
+  const out = trText(text);
   document.querySelectorAll("[data-rehab-push-status]").forEach((el) => {
-    if (el.textContent !== text) el.textContent = text;
+    if (el.textContent !== out) el.textContent = out;
   });
 }
 
 function applyPushStatus() {
+  const out = trText(pushState);
   document.querySelectorAll("[data-rehab-push-status]").forEach((el) => {
-    if (el.textContent !== pushState) el.textContent = pushState;
+    if (el.textContent !== out) el.textContent = out;
   });
 }
 
@@ -233,6 +242,12 @@ function start() {
   scanAlerts();
   refreshPushStatus();
 }
+
+window.addEventListener("rehab-lang-change", () => {
+  refreshNotifyStatus();
+  applyPushStatus();
+  refreshPushStatus();
+});
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", start);

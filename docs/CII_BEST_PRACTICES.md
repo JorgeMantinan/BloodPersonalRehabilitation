@@ -16,7 +16,7 @@ The project is already registered at bestpractices.dev as **ID 19111**:
   Met). The maintainer reviewed and saved the automation proposals generated
   from `.bestpractices.json` on 2026-12-31.
 - Badge: <https://www.bestpractices.dev/projects/19111> — already linked from
-  `README.md` and `README.en.md`:
+  `README.md` and `README.es.md`:
 
   ```markdown
   [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19111/badge)](https://www.bestpractices.dev/projects/19111)
@@ -35,7 +35,7 @@ The project is already registered at bestpractices.dev as **ID 19111**:
 
 | Criteria area | Evidence |
 |---|---|
-| Basics, license, docs | `README.md`, `README.en.md`, `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/ARCHITECTURE.md` |
+| Basics, license, docs | `README.md` (English), `README.es.md` (Spanish), `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/ARCHITECTURE.md` |
 | Change control, versions, releases | protected `main` ruleset, PR template, `CHANGELOG.md`, semver tags, immutable GitHub releases with cosign signatures and provenance |
 | Reporting and security | `SECURITY.md` (private advisories, 14-day response/60-day fix policy), GitHub Issues/PRs, `docs/ARCHITECTURE.md` |
 | Build and test | `blood check`, `blood lint` (0 findings), `blood test` (64 tests incl. property-based), CI on `ubuntu-24.04` |

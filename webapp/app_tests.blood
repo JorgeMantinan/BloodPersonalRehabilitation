@@ -220,7 +220,7 @@ test "ui: reducer on y notify con peticiones simuladas" {
     assert s.busy && s.pending == .SymptomForm
     let fail = web.HostEvent.FetchErr(s.req_id, "network down")
     let _ = notify(mut s, fail, mut cmds)
-    assert !s.busy && s.action_error.contains("network down") && s.loaded
+    assert !s.busy && s.action_error.contains("No se puede conectar") && !s.action_error.contains("network down") && s.loaded
     assert !notify(mut s, web.HostEvent.Timeout(999u32), mut cmds)
 }
 
@@ -401,7 +401,7 @@ test "ui: el estado sin conexión muestra error y reintento" {
     init(mut s, mut cmds)
     assert s.busy && s.pending == .Overview && cmds.host.len() == 3u64
     let _ = notify(mut s, web.HostEvent.FetchErr(s.req_id, "sin red"), mut cmds)
-    assert !s.busy && !s.loaded && s.load_error.contains("sin red")
+    assert !s.busy && !s.loaded && s.load_error.contains("No se puede conectar") && !s.load_error.contains("sin red")
     let v = web.View.new<Msg>()
     draw(s, mut v)
     let html = v.render_html(.Static)
@@ -439,7 +439,25 @@ test "ui: flujo de pregunta RAG (Preguntar) con petición simulada" {
     // Fallo de red en una pregunta.
     let _ = on(mut s, .SubmitAsk, web.Event.empty(), mut cmds)
     let _ = notify(mut s, web.HostEvent.FetchErr(s.req_id, "timeout"), mut cmds)
-    assert !s.busy && s.pending == .None && s.ask_error.contains("timeout")
+    assert !s.busy && s.pending == .None && s.ask_error.contains("No se puede conectar") && !s.ask_error.contains("timeout")
+}
+
+test "ui: respuesta RAG renderiza **negrita** segura y listas sin mostrar asteriscos" {
+    let base = load_state(OVERVIEW_WITH_SESSION)
+    let s = State {
+        tab: .Ask,
+        ask_loaded: true,
+        ask_answer: "Hola **mundo** y <b>x</b>\n- punto **uno**\n## Título\n\nSegundo **párrafo**",
+        ..base.clone(),
+    }
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("<strong>mundo</strong>") && html.contains("<strong>uno</strong>") && html.contains("<strong>párrafo</strong>")
+    assert !html.contains("**")
+    assert !html.contains("<b>x</b>")
+    assert html.contains("• ")
+    assert html.contains("Título")
 }
 
 test "ui: tracker de bugs (cargar, alta, estado, enlace y borrar)" {
@@ -492,7 +510,7 @@ test "ui: tracker de bugs (cargar, alta, estado, enlace y borrar)" {
     let _ = on(mut s, .BugTitle, web.Event.text(web.EVENT_INPUT, "Otro"), mut cmds)
     let _ = on(mut s, .SubmitBug, web.Event.empty(), mut cmds)
     let _ = notify(mut s, web.HostEvent.FetchErr(s.req_id, "timeout"), mut cmds)
-    assert !s.busy && s.bug_error.contains("timeout") && s.pending == .None
+    assert !s.busy && s.bug_error.contains("No se puede conectar") && !s.bug_error.contains("timeout") && s.pending == .None
 
     // Borrar.
     let _ = on(mut s, .BugDelete(3i64), web.Event.empty(), mut cmds)
@@ -591,9 +609,10 @@ test "ui: URL de API con base configurable (Amplify/Tailscale)" {
 }
 
 test "ui: mensaje de red según haya API externa (Amplify)" {
-    assert offline_message_with("", "timeout") == "Sin conexión con el servidor: timeout"
-    assert offline_message("timeout") == "Sin conexión con el servidor: timeout"
+    assert offline_message_with("", "timeout") == "No se puede conectar con el servidor de Rehab. Comprueba que Rehab esté arrancado en este PC y vuelve a intentarlo."
+    assert offline_message("Failed to fetch") == "No se puede conectar con el servidor de Rehab. Comprueba que Rehab esté arrancado en este PC y vuelve a intentarlo."
     let m = offline_message_with("https://desktop.example.ts.net", "Failed to fetch")
     assert m.contains("desktop.example.ts.net") && m.contains("Tailscale") && m.contains("red local")
-    assert m.contains("Failed to fetch")
+    assert !m.contains("Failed to fetch")
+    assert !offline_message("Failed to fetch").contains("Failed to fetch")
 }

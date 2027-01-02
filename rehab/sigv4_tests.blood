@@ -59,8 +59,8 @@ test "sigv4: vector 2 (POST Bedrock retrieve-and-generate con token de sesión)"
         secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
         session_token: "IQoJb3JpZ2luX2VjECSessionTokenExample/With+Chars==",
     }
-    let body = build_rag_body("Hola", "63FNBAFUPI", default_rag_model_arn())
-    assert body == "{\"input\":{\"text\":\"Hola\"},\"retrieveAndGenerateConfiguration\":{\"type\":\"KNOWLEDGE_BASE\",\"knowledgeBaseConfiguration\":{\"knowledgeBaseId\":\"63FNBAFUPI\",\"modelArn\":\"arn:aws:bedrock:eu-north-1:499043705944:inference-profile/eu.amazon.nova-micro-v1:0\",\"retrievalConfiguration\":{\"vectorSearchConfiguration\":{\"numberOfResults\":4}}}}}"
+    // Cuerpo fijo del vector SigV4 (independiente de la plantilla de prompt de rag.blood).
+    let body = "{\"input\":{\"text\":\"Hola\"},\"retrieveAndGenerateConfiguration\":{\"type\":\"KNOWLEDGE_BASE\",\"knowledgeBaseConfiguration\":{\"knowledgeBaseId\":\"63FNBAFUPI\",\"modelArn\":\"arn:aws:bedrock:eu-north-1:499043705944:inference-profile/eu.amazon.nova-micro-v1:0\",\"retrievalConfiguration\":{\"vectorSearchConfiguration\":{\"numberOfResults\":4}}}}}"
     let url = "https://bedrock-agent-runtime.eu-north-1.amazonaws.com/retrieveAndGenerate"
     let body_buf = std.bytes.of_str(body)
     let .Some(s) = sigv4_sign("POST", url, SigV4Target { service: "bedrock", aws_region: "eu-north-1" }, creds, body_buf.view_of(), 1798660800i64, "application/json") else {
