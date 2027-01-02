@@ -1250,11 +1250,11 @@ pub fn api_url(path: str) -> str {
 
 /// Mensaje de error de red; con API externa (build de Amplify) recuerda Tailscale
 /// y el permiso de acceso a red local de Chrome.
-pub fn offline_message_with(base: str, why: str) -> str {
+pub fn offline_message_with(base: str, _why: str) -> str {
     if base.is_empty() {
-        "Sin conexión con el servidor: ${why}"
+        "No se puede conectar con el servidor de Rehab. Comprueba que Rehab esté arrancado en este PC y vuelve a intentarlo."
     } else {
-        "Sin conexión con la API (${base}): ${why}. Si abres la web desde Amplify, activa Tailscale y permite el acceso a la red local del sitio en Chrome."
+        "No se puede conectar con la API de Rehab (${base}). Activa Tailscale, permite el acceso a la red local en Chrome si abres la web desde Amplify, y vuelve a intentarlo."
     }
 }
 

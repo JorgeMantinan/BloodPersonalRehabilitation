@@ -5,6 +5,9 @@
 - **SPA/PWA** (`webapp/`, `site/`): Blood UI compiled to WebAssembly, served as
   static files. It talks only to `/api/*` on the local server (same origin) or to
   the Tailscale HTTPS host configured in `API_BASE` for the Amplify build.
+  The UI is Spanish by default; `site/public/i18n.js` injects an ES/EN selector
+  (preference in `localStorage`) and translates visible text/attributes, while
+  `pwa.js` status strings are translated through `window.__rehabI18n`.
 - **Native server** (`rehab/`): Blood HTTP/1.1 server with SQLite storage. It
   binds to port 8090 on the LAN/tailnet and has no interactive user login; access
   control relies on the private tailnet (Tailscale Serve, no Funnel) or local
@@ -16,7 +19,12 @@
   with `PRAGMA integrity_check` and must be taken while the server is stopped.
 - **RAG (optional)**: private S3 bucket and Bedrock Knowledge Base (S3 Vectors)
   queried server-side with AWS SigV4 in Blood. Credentials come from the AWS CLI
-  profile; no AWS keys are stored in the repository.
+  profile; no AWS keys are stored in the repository. The RetrieveAndGenerate
+  prompt template (`RAG_PROMPT_TEMPLATE`) uses `$search_results$`, `$query$` and
+  `$output_format_instructions$` (to preserve citations), requires plain text,
+  and instructs the model that the documents belong to one patient: it must not
+  generalize that patient's symptoms to others. The SPA renders `**bold**` and
+  bullet lines with safe DOM nodes (no raw HTML).
 - **Optional container** (`Dockerfile`): unprivileged nginx serving the built
   static site on port 8080, pinned by digest and scanned by Trivy/Syft.
 

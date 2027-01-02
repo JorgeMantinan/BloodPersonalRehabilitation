@@ -4,6 +4,30 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and releases use [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2027-01-02
+
+### Added
+
+- Bilingual SPA UI: Spanish by default, with an **ES / EN** selector persisted
+  in `localStorage` (`site/public/i18n.js`); service worker cache bumped to v5.
+- Automatic daily SQLite backup task for Windows (`scripts/backup-auto.ps1`,
+  `scripts/install-backup-task.ps1`) with optional mirror directory and log.
+- CII/OpenSSF Best Practices badge reached **Passing** (project 19111);
+  primary README switched to English with `README.es.md` for Spanish.
+
+### Changed
+
+- Backup copies are self-contained (`journal_mode=DELETE`, no `-wal/-shm`
+  sidecars) and fail fast with a clear message while the server holds the DB.
+- Solo-maintainer `main` ruleset: PR + required checks + linear history, no
+  approval required; team instructions documented in `docs/DEVSECOPS.md`.
+- RAG prompt now receives explicit personal-document guardrails (do not
+  generalize one patient's symptoms/history to others; answer in plain text)
+  while preserving Bedrock citations; the Ask view renders `**bold**`/lists
+  safely and warns that the document base is personal.
+- Offline errors hide raw browser details (`Failed to fetch`): the UI shows a
+  friendly message to start Rehab / check Tailscale and local network access.
+
 ## [0.1.0] - 2026-12-31
 
 ### Added
@@ -33,4 +57,5 @@ and releases use [Semantic Versioning](https://semver.org/).
 
 - No known vulnerabilities are fixed in this initial release.
 
+[0.1.1]: https://github.com/JorgeMantinan/BloodPersonalRehabilitation/releases/tag/v0.1.1
 [0.1.0]: https://github.com/JorgeMantinan/BloodPersonalRehabilitation/releases/tag/v0.1.0
